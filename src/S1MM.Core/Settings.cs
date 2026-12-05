@@ -19,6 +19,8 @@ public sealed class AppSettings
     public bool BlockAds { get; set; } = true;
     /// <summary>Keep a Start menu shortcut so Windows search finds the app.</summary>
     public bool StartMenuShortcut { get; set; } = true;
+    /// <summary>The user said Steam Cloud is off for Schedule I (it can undo the save swaps profiles make).</summary>
+    public bool SteamCloudNoticeAcknowledged { get; set; }
     public double WindowWidth { get; set; } = 1280;
     public double WindowHeight { get; set; } = 800;
 

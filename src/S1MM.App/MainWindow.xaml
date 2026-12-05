@@ -55,7 +55,7 @@
                         <TextBox x:Name="ModFilter" Width="200" Margin="12,0,0,0" TextChanged="ModFilter_TextChanged" ToolTip="Filter mods" />
                     </WrapPanel>
                     <TextBlock DockPanel.Dock="Bottom" Margin="0,6,0,0" Foreground="{StaticResource FgDim}"
-                               Text="Tip: drag .zip / .7z / .rar / .dll files onto this window to install them. Untick a mod to disable it (renamed to .dll.disabled)." />
+                               Text="Tip: drag .zip / .7z / .rar / .dll files onto this window to install them, or a .s1pack modpack to import it. Untick a mod to disable it (renamed to .dll.disabled)." />
                     <Grid>
                     <Border Background="{StaticResource Panel}" />
                     <Image Source="{StaticResource ArtCrest}" CacheMode="BitmapCache" Width="270" Height="270" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,24,12" Opacity="0.18" IsHitTestVisible="False" />
@@ -96,6 +96,36 @@
                             <DataGridTextColumn Header="File" Binding="{Binding FileName}" Width="1.5*" IsReadOnly="True" />
                         </DataGrid.Columns>
                     </DataGrid>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- ================= PROFILES ================= -->
+            <TabItem Header="Profiles" x:Name="ProfilesTab" Tag="{StaticResource ArtCrest}">
+                <DockPanel Margin="0,8,0,0">
+                    <WrapPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Button Content="＋ New profile" Style="{StaticResource AccentButton}" Click="NewProfile_Click" />
+                        <Button Content="Switch to" Click="SwitchProfile_Click" />
+                        <Button Content="Rename" Click="RenameProfile_Click" />
+                        <Button Content="Delete" Style="{StaticResource DangerButton}" Click="DeleteProfile_Click" />
+                        <Button Content="Copy save from…" Click="CopySave_Click" />
+                        <Button Content="Export modpack…" Click="ExportModpack_Click" />
+                        <Button Content="Import modpack…" Click="ImportModpack_Click" />
+                        <Button Content="Open save backups" Click="OpenSaveBackups_Click" />
+                    </WrapPanel>
+                    <TextBlock DockPanel.Dock="Bottom" Margin="0,6,0,0" Foreground="{StaticResource FgDim}"
+                               Text="Tip: drag a .s1pack file onto this window to import a modpack." />
+                    <Grid>
+                        <Border Background="{StaticResource Panel}" />
+                        <DataGrid x:Name="ProfilesGrid" Background="Transparent" RowHeight="34" SelectionMode="Single" IsReadOnly="True">
+                            <DataGrid.Columns>
+                                <DataGridTextColumn Header="●" Binding="{Binding ActiveMark}" Width="36" />
+                                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="2*" />
+                                <DataGridTextColumn Header="Mods on" Binding="{Binding ModsOn}" Width="90" />
+                                <DataGridTextColumn Header="Saves" Binding="{Binding Saves}" Width="80" />
+                                <DataGridTextColumn Header="Created" Binding="{Binding Created}" Width="*" />
+                            </DataGrid.Columns>
+                        </DataGrid>
                     </Grid>
                 </DockPanel>
             </TabItem>

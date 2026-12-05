@@ -11,6 +11,8 @@ Downloads are on the [Releases](../../releases) page.
 It's a single self-contained file with nothing to install. It needs Windows 10/11 (64-bit) and the Microsoft Edge WebView2 Runtime, which Windows 11 already has.
 
 - **Mods:** lists everything in `Mods/`, `Plugins/` and `UserLibs/`, with name, version and author read from `[MelonInfo]`. Untick a mod to disable it (`.dll` → `.dll.disabled`). Drag archives onto the window to install them. It warns when a mod was built for the wrong game build (IL2CPP vs Mono).
+- **Profiles:** separate mod setups, each with its own saves. Switching turns mods on/off and swaps your saves (backed up first to `%AppData%\S1MM\save-backups`). Turn off Steam Cloud saves for Schedule I before using more than one profile.
+- **Modpacks:** export a profile as a `.s1pack` file with its mods and their settings; friends drag it onto the window to install everything and get a matching profile. Packs contain other authors' mods: share them with friends, don't re-upload them.
 - **Mod icons:** each mod shows its own picture, its Nexus picture (saved when it is downloaded through the manager) or a letter badge.
 - **Updates:** checks for newer versions when it opens and lets you pick which mods to update to the latest release. If you get a mod you already have, you choose which version to keep. The mod list and the in-game menu show the version you downloaded.
 - **Report a bug:** opens a filled-in GitHub issue in your browser; you review it and press Submit.

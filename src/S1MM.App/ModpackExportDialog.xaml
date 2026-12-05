@@ -1,0 +1,30 @@
+<Window x:Class="S1MM.App.ModpackExportDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Export modpack" Width="680" Height="520" MinWidth="480" MinHeight="360"
+        Style="{StaticResource DarkWindow}" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Icon="pack://application:,,,/Assets/s1mm.ico">
+    <DockPanel Margin="16">
+        <StackPanel DockPanel.Dock="Top">
+            <TextBlock Text="Pack name" Foreground="{StaticResource FgDim}" />
+            <TextBox x:Name="NameBox" Margin="0,4,0,12" />
+        </StackPanel>
+        <StackPanel DockPanel.Dock="Bottom">
+            <TextBlock x:Name="SizeText" Foreground="{StaticResource FgDim}" Margin="0,10,0,0" />
+            <TextBlock TextWrapping="Wrap" Margin="0,8,0,0"
+                       Text="This pack contains other people's mods. Share it with friends; don't re-upload it. Each mod's Nexus page is listed inside." />
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button Content="Export…" Style="{StaticResource AccentButton}" IsDefault="True" Click="Export_Click" />
+                <Button Content="Cancel" IsCancel="True" Margin="8,0,0,0" />
+            </StackPanel>
+        </StackPanel>
+        <DataGrid x:Name="ModsGrid" IsReadOnly="True" SelectionMode="Single">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Name" Binding="{Binding Name}" Width="2*" />
+                <DataGridTextColumn Header="Version" Binding="{Binding Version}" Width="90" />
+                <DataGridTextColumn Header="Author" Binding="{Binding Author}" Width="*" />
+                <DataGridTextColumn Header="Nexus" Binding="{Binding Nexus}" Width="140" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>

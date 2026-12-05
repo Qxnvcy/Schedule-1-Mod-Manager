@@ -1,0 +1,22 @@
+<Window x:Class="S1MM.App.CopySaveDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Copy a save into this profile" Width="600" Height="420" MinWidth="420" MinHeight="260"
+        Style="{StaticResource DarkWindow}" WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        Icon="pack://application:,,,/Assets/s1mm.ico">
+    <DockPanel Margin="16">
+        <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Foreground="{StaticResource FgDim}" Margin="0,0,0,10"
+                   Text="Pick a save from another profile. A copy goes into the first free save slot of the active profile; the original stays where it is." />
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button Content="Copy" Style="{StaticResource AccentButton}" IsDefault="True" Click="Copy_Click" />
+            <Button Content="Cancel" IsCancel="True" Margin="8,0,0,0" />
+        </StackPanel>
+        <DataGrid x:Name="SavesGrid" SelectionMode="Single" IsReadOnly="True" MouseDoubleClick="Copy_Click">
+            <DataGrid.Columns>
+                <DataGridTextColumn Header="Profile" Binding="{Binding ProfileName}" Width="*" />
+                <DataGridTextColumn Header="Save" Binding="{Binding Slot}" Width="*" />
+                <DataGridTextColumn Header="Last played" Binding="{Binding Modified}" Width="150" />
+            </DataGrid.Columns>
+        </DataGrid>
+    </DockPanel>
+</Window>

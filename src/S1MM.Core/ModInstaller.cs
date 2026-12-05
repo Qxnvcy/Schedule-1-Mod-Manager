@@ -17,6 +17,8 @@ public sealed class InstallPlan
     public string SuggestedName { get; set; } = "";
     public string? SuggestedVersion { get; set; }
     public bool IsMelonLoader { get; set; }
+    /// <summary>Replace existing UserData configs (keeping the old one as .bak) instead of keeping them.</summary>
+    public bool OverwriteConfigs { get; init; }
 }
 
 /// <summary>
@@ -66,6 +68,18 @@ public sealed class ModInstaller
             try { Directory.Delete(staging, true); } catch { /* best effort */ }
             throw;
         }
+    }
+
+    /// <summary>
+    /// Plans an install from a folder laid out like the game folder (Mods\, UserData\…), such as an unpacked modpack.
+    /// The folder becomes the plan's staging folder, so Execute and Cleanup delete it: pass one you own.
+    /// </summary>
+    public InstallPlan PlanFolder(string folder, bool overwriteConfigs = false)
+    {
+        var plan = new InstallPlan { StagingDir = folder, OverwriteConfigs = overwriteConfigs };
+        plan.SuggestedName = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+        BuildPlan(plan, folder);
+        return plan;
     }
 
     /// <summary>Extracts an archive, rejecting entries that would escape the destination (zip-slip).</summary>
@@ -285,7 +299,7 @@ public sealed class ModInstaller
         var target = ResolveTarget(targetRel);
         bool exists = File.Exists(target);
         bool isUserConfig = targetRel.StartsWith("UserData", StringComparison.OrdinalIgnoreCase) && exists;
-        if (isUserConfig)
+        if (isUserConfig && (!plan.OverwriteConfigs || SameContent(source, target)))
         {
             plan.Files.Add(new PlannedFile(source, targetRel, true, true, "Keeping your existing config"));
             return;
@@ -299,7 +313,7 @@ public sealed class ModInstaller
             plan.Warnings.Add($"Duplicate file '{targetRel}' in archive; using the first one.");
             return;
         }
-        plan.Files.Add(new PlannedFile(source, targetRel, exists, false));
+        plan.Files.Add(new PlannedFile(source, targetRel, exists, false, isUserConfig ? "Replacing your config (yours kept as .bak)" : null));
     }
 
     /// <summary>Maps a canonical relative path ("Mods/x.dll") onto the real (case-preserving) folder.</summary>
@@ -343,6 +357,8 @@ public sealed class ModInstaller
             if (!target.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Refusing to write outside the game folder: {f.TargetRelative}");
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            if (plan.OverwriteConfigs && f.TargetRelative.StartsWith("UserData", StringComparison.OrdinalIgnoreCase) && File.Exists(target))
+                File.Copy(target, FreeBackupPath(target));
             File.Copy(f.SourcePath, target, overwrite: true);
             record.Files.Add(Path.GetRelativePath(_game.RootPath, target));
         }
@@ -374,6 +390,23 @@ public sealed class ModInstaller
         if (relativePaths.Count == 0) return;
         record.Files.AddRange(relativePaths.Except(record.Files, StringComparer.OrdinalIgnoreCase));
         _registry.Save();
+    }
+
+    /// <summary>"X.bak", or "X.2.bak", "X.3.bak"… when that is taken, so an earlier backup is never overwritten.</summary>
+    internal static string FreeBackupPath(string path)
+    {
+        var bak = path + ".bak";
+        for (int i = 2; File.Exists(bak); i++) bak = $"{path}.{i}.bak";
+        return bak;
+    }
+
+    /// <summary>True when both files hold the same bytes.</summary>
+    internal static bool SameContent(string a, string b)
+    {
+        if (new FileInfo(a).Length != new FileInfo(b).Length) return false;
+        using var sa = File.OpenRead(a);
+        using var sb = File.OpenRead(b);
+        return SHA256.HashData(sa).AsSpan().SequenceEqual(SHA256.HashData(sb));
     }
 
     public static void Cleanup(InstallPlan plan)

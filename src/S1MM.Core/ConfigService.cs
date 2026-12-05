@@ -364,6 +364,11 @@ public static class ConfigService
     /// </summary>
     private static readonly string[] LoaderConfigNames = { "Loader", "MelonPreferences", "MelonStartScreen", "MelonLoader" };
 
+    /// <summary>True for MelonLoader's own settings files (directly in UserData), which never belong to a mod.</summary>
+    public static bool IsLoaderConfig(string userDataRelativePath) =>
+        userDataRelativePath.IndexOfAny(new[] { '\\', '/' }) < 0 &&
+        LoaderConfigNames.Contains(Path.GetFileNameWithoutExtension(userDataRelativePath), StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// Partial-name score: the shorter name must be a prefix of the longer one, or make up at least
     /// half of it, so generic words like "loader" don't match "S1API.Mono.MelonLoader".
@@ -388,9 +393,7 @@ public static class ConfigService
         foreach (var cfg in configs)
         {
             // MelonLoader's own settings files never belong to a mod.
-            if (cfg.RelativePath.IndexOfAny(new[] { '\\', '/' }) < 0 &&
-                LoaderConfigNames.Contains(Path.GetFileNameWithoutExtension(cfg.FilePath), StringComparer.OrdinalIgnoreCase))
-                continue;
+            if (IsLoaderConfig(cfg.RelativePath)) continue;
             var candidates = new List<string>
             {
                 Normalize(Path.GetFileNameWithoutExtension(cfg.FilePath)),

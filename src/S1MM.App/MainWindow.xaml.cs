@@ -98,6 +98,7 @@ public partial class MainWindow : Window
     public void FinishStartup()
     {
         _startupDone = true;
+        ShowProfileRecoveryMessage();
         WarnIfMelonLoaderMissing();
         // Command-line and forwarded arguments arrive before the game is known.
         var pending = _pendingArgs.ToList();
@@ -165,16 +166,10 @@ public partial class MainWindow : Window
         _launchRequestedAt = null;
         if (!_settings.CloseWhenGameStarts) return;
 
-        bool modal = IsModalUiOpen();
         // A config grid cell still being edited only marks the config dirty once committed; commit it now so
         // Window_Closing doesn't pop a "Save changes?" prompt (or we close over unsaved edits).
-        if (!modal) CommitPendingCellEdit();
-        string? reason =
-            _downloads.Any(d => d.CanCancel || d.State == DownloadState.Installing) || _installLock.CurrentCount == 0
-                ? "a download or install is still running"
-                : modal ? "a dialog is open"
-                : _configDirty ? "you have unsaved config changes"
-                : null;
+        if (!IsModalUiOpen()) CommitPendingCellEdit();
+        string? reason = BusyReason();
         if (reason != null)
         {
             SetStatus($"Schedule I started. The mod manager stayed open because {reason}.");
@@ -183,6 +178,14 @@ public partial class MainWindow : Window
         Log.Info("Schedule I started; closing the mod manager.");
         Close();
     }
+
+    /// <summary>Why the mod manager shouldn't close or start something big right now, or null when it's free.</summary>
+    private string? BusyReason() =>
+        _downloads.Any(d => d.CanCancel || d.State == DownloadState.Installing) || _installLock.CurrentCount == 0
+            ? "a download or install is still running"
+            : IsModalUiOpen() ? "a dialog is open"
+            : _configDirty ? "you have unsaved config changes"
+            : null;
 
     // ====================================================================================
     // Game detection & refresh
@@ -216,6 +219,7 @@ public partial class MainWindow : Window
         SaveSettings();
         _registry = InstallRegistry.ForGame(game);
         _installer = new ModInstaller(game, _registry);
+        LoadProfiles(game);
         UpdateGameStatus();
         RefreshAll();
         UpdateSettingsUi();
@@ -231,7 +235,8 @@ public partial class MainWindow : Window
                 ? "⚠ MelonLoader files found but version.dll is missing — mods won't load"
                 : "⚠ MelonLoader not installed — mods won't load";
         string branch = _game.SteamBranch != null ? $" · branch: {_game.SteamBranch}" : "";
-        GameStatusText.Text = $"{_game.RootPath}  ·  {_game.Runtime}{branch}  ·  {ml}";
+        string profile = _profiles?.Active is { } active ? $"Profile: {active.Name}  ·  " : "";
+        GameStatusText.Text = $"{profile}{_game.RootPath}  ·  {_game.Runtime}{branch}  ·  {ml}";
     }
 
     private void RefreshAll()
@@ -264,6 +269,7 @@ public partial class MainWindow : Window
         ApplyModFilter();
         ApplyConfigFilter();
         int enabled = mods.Count(m => m.Enabled);
+        RefreshProfiles(enabled);
         SetStatus($"{mods.Count} mod file(s) ({enabled} enabled), {_configs.Count} config file(s).");
         if (!_iconsBackfilled && _nexus.HasKey)
         {
@@ -546,8 +552,11 @@ public partial class MainWindow : Window
     private async void Window_Drop(object sender, DragEventArgs e)
     {
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files) return;
-        foreach (var f in files.Where(ModInstaller.IsSupportedFile))
-            await InstallFileAsync(f, interactive: true);
+        foreach (var f in files)
+        {
+            if (ModpackFile.IsModpack(f)) await ImportModpackAsync(f);
+            else if (ModInstaller.IsSupportedFile(f)) await InstallFileAsync(f, interactive: true);
+        }
     }
 
     private async void InstallFromFile_Click(object sender, RoutedEventArgs e)
@@ -556,11 +565,15 @@ public partial class MainWindow : Window
         var dlg = new OpenFileDialog
         {
             Title = "Choose mod archive(s) or dll(s)",
-            Filter = "Mod files (*.zip;*.7z;*.rar;*.dll)|*.zip;*.7z;*.rar;*.dll|All files (*.*)|*.*",
+            Filter = "Mod files (*.zip;*.7z;*.rar;*.dll;*.s1pack)|*.zip;*.7z;*.rar;*.dll;*.s1pack|All files (*.*)|*.*",
             Multiselect = true,
         };
         if (dlg.ShowDialog(this) != true) return;
-        foreach (var f in dlg.FileNames) await InstallFileAsync(f, interactive: true);
+        foreach (var f in dlg.FileNames)
+        {
+            if (ModpackFile.IsModpack(f)) await ImportModpackAsync(f);
+            else await InstallFileAsync(f, interactive: true);
+        }
     }
 
     /// <summary>Plans, optionally confirms, and installs a mod file. Returns true on success.</summary>
@@ -1100,6 +1113,7 @@ public partial class MainWindow : Window
     {
         if (!_startupDone) { _pendingArgs.Add(arg); return; }
         if (arg.StartsWith("nxm:", StringComparison.OrdinalIgnoreCase)) _ = HandleNxmAsync(arg);
+        else if (File.Exists(arg) && ModpackFile.IsModpack(arg)) _ = ImportModpackAsync(arg);
         else if (File.Exists(arg) && ModInstaller.IsSupportedFile(arg)) _ = InstallFileAsync(arg, interactive: true);
     }
 
@@ -1458,6 +1472,13 @@ public partial class MainWindow : Window
 
     private void Window_Closing(object? sender, CancelEventArgs e)
     {
+        if (_switching)
+        {
+            // Quitting mid-switch would leave it to be undone at the next start; it only takes a moment.
+            e.Cancel = true;
+            SetStatus("Wait for the profile switch to finish, then close the mod manager.");
+            return;
+        }
         if (!ConfirmDiscardConfig()) { e.Cancel = true; return; }
         if (_downloads.Any(d => d.CanCancel || d.State == DownloadState.Installing) &&
             MessageBox.Show(this, "Downloads or installs are still running. Quit anyway?", Title, MessageBoxButton.YesNo) != MessageBoxResult.Yes)

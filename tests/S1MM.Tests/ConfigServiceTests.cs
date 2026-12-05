@@ -211,6 +211,15 @@ public class ConfigServiceTests : IDisposable
     [InlineData("a.xml", ConfigFormat.Text)]
     public void DetectFormat(string file, ConfigFormat expected) => Assert.Equal(expected, ConfigService.DetectFormat(file));
 
+    [Theory]
+    [InlineData("MelonPreferences.cfg", true)]
+    [InlineData("Loader.cfg", true)]
+    [InlineData("Foo\\MelonPreferences.cfg", false)]
+    [InlineData("Foo/MelonPreferences.cfg", false)]
+    [InlineData("Foo.json", false)]
+    public void IsLoaderConfig_matches_only_top_level_loader_files(string path, bool expected) =>
+        Assert.Equal(expected, ConfigService.IsLoaderConfig(path));
+
     [Fact]
     public void Validate_json()
     {

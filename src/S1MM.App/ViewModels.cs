@@ -21,6 +21,26 @@ public abstract class Observable : INotifyPropertyChanged
     }
 }
 
+/// <summary>One row of the Profiles tab.</summary>
+public sealed class ProfileRow : Observable
+{
+    public ProfileRow(Profile profile, bool isActive, int modsOn, int saves)
+    {
+        Profile = profile;
+        IsActive = isActive;
+        ModsOn = modsOn;
+        Saves = saves;
+    }
+
+    public Profile Profile { get; }
+    public bool IsActive { get; }
+    public string ActiveMark => IsActive ? "●" : "";
+    public string Name => Profile.Name;
+    public int ModsOn { get; }
+    public int Saves { get; }
+    public string Created => Profile.CreatedAt.ToLocalTime().ToString("g");
+}
+
 public sealed class ModRow : Observable
 {
     public ModInfo Mod { get; private set; }
