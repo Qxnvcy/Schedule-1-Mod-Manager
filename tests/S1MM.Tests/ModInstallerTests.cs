@@ -51,6 +51,24 @@ public class ModInstallerTests : IDisposable
 
     private static IEnumerable<string> Targets(InstallPlan p) => p.Files.Where(f => !f.Skipped).Select(f => f.TargetRelative).OrderBy(x => x, StringComparer.Ordinal);
 
+    // Every test class that plans an install unpacks into the same %TEMP%\S1MM\staging, and xUnit runs classes in
+    // parallel. A new folder there during a test can belong to another class (and be in use), so a test must not
+    // diff the folder or delete what it didn't create. Its archive carries a marker file nobody else has instead;
+    // the staging folder holding the marker is the one this test left behind.
+    private static string StagingParent => Path.Combine(Path.GetTempPath(), "S1MM", "staging");
+
+    private static string NewMarker() => $"marker-{Guid.NewGuid():N}.txt";
+
+    /// <summary>Deletes the staging folders <paramref name="marker"/> was unpacked into, and returns them.</summary>
+    private static List<string> RemoveStagingFoldersHolding(string marker)
+    {
+        var found = new List<string>();
+        try { found.AddRange(Directory.EnumerateDirectories(StagingParent).Where(d => File.Exists(Path.Combine(d, marker)))); }
+        catch (DirectoryNotFoundException) { /* no staging root, so nothing was left in it */ }
+        foreach (var d in found) { try { Directory.Delete(d, true); } catch { } }
+        return found;
+    }
+
     [Fact]
     public void Archive_with_mods_and_userdata_folders()
     {
@@ -265,19 +283,16 @@ public class ModInstallerTests : IDisposable
     [InlineData("Mods/../../evil.dll")]
     public void Zip_slip_is_rejected(string entry)
     {
-        var zip = MakeZip("Evil.zip", ("Mods/ok.dll", ModDll("ok", "ok")), (entry, Zip.Text("pwned")));
-        var stagingParent = Path.Combine(Path.GetTempPath(), "S1MM", "staging");
-        var outside = Path.Combine(stagingParent, "evil.dll");
+        var marker = NewMarker();
+        var zip = MakeZip("Evil.zip", (marker, Zip.Text("x")), ("Mods/ok.dll", ModDll("ok", "ok")), (entry, Zip.Text("pwned")));
+        var outside = Path.Combine(StagingParent, "evil.dll");
         var outside2 = Path.Combine(Path.GetTempPath(), "S1MM", "evil.dll");
         var before = File.Exists(outside) || File.Exists(outside2);
-        Directory.CreateDirectory(stagingParent);
-        var dirsBefore = Directory.GetDirectories(stagingParent).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         Assert.Throws<InvalidDataException>(() => _installer.Plan(zip));
 
-        // Clean up any staging folder left behind (leak is asserted separately).
-        foreach (var d in Directory.GetDirectories(stagingParent).Where(d => !dirsBefore.Contains(d)))
-            try { Directory.Delete(d, true); } catch { }
+        // Clean up this plan's staging folder if it was left behind (the leak is asserted separately).
+        RemoveStagingFoldersHolding(marker);
 
         if (!before)
         {
@@ -291,16 +306,18 @@ public class ModInstallerTests : IDisposable
     [Fact]
     public void Failed_plan_does_not_leak_staging_folder()
     {
-        var zip = MakeZip("Evil.zip", ("Mods/ok.dll", ModDll("ok", "ok")), ("../evil.dll", Zip.Text("pwned")));
-        var stagingParent = Path.Combine(Path.GetTempPath(), "S1MM", "staging");
-        Directory.CreateDirectory(stagingParent);
-        var before = Directory.GetDirectories(stagingParent).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var marker = NewMarker();
+        var zip = MakeZip("Evil.zip", (marker, Zip.Text("x")), ("Mods/ok.dll", ModDll("ok", "ok")), ("../evil.dll", Zip.Text("pwned")));
+
+        // The check below only means something if the marker is already on disk when the slip entry throws.
+        var probe = _tmp.Combine("probe");
+        Directory.CreateDirectory(probe);
+        Assert.Throws<InvalidDataException>(() => ModInstaller.ExtractArchive(zip, probe));
+        Assert.True(File.Exists(Path.Combine(probe, marker)));
 
         Assert.Throws<InvalidDataException>(() => _installer.Plan(zip));
 
-        var leaked = Directory.GetDirectories(stagingParent).Where(d => !before.Contains(d)).ToList();
-        foreach (var d in leaked) { try { Directory.Delete(d, true); } catch { } }
-        Assert.Empty(leaked);
+        Assert.Empty(RemoveStagingFoldersHolding(marker));
     }
 
     [Fact]
