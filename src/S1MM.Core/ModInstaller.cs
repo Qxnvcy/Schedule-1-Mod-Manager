@@ -162,6 +162,49 @@ public sealed class ModInstaller
         return false;
     }
 
+    /// <summary>
+    /// True for a Thunderstore package manifest: a manifest.json with a "name" and a "version_number" plus
+    /// "dependencies" and/or "website_url". Packagers put it (with icon.png and README.md) beside the mod folders to
+    /// describe the package to other mod managers; the game and MelonLoader never read it, so it isn't a config.
+    /// </summary>
+    internal static bool IsPackageManifest(string path)
+    {
+        if (!Path.GetFileName(path).Equals("manifest.json", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            if (new FileInfo(path).Length > MaxManifestBytes) return false;
+            using var doc = JsonDocument.Parse(File.ReadAllText(path), new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+            var json = doc.RootElement;
+            return json.ValueKind == JsonValueKind.Object &&
+                   HasProperty(json, "name", JsonValueKind.String) &&
+                   HasProperty(json, "version_number", JsonValueKind.String) &&
+                   (HasProperty(json, "dependencies", JsonValueKind.Array) || HasProperty(json, "website_url", JsonValueKind.String));
+        }
+        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    private const long MaxManifestBytes = 64 * 1024;
+
+    private static bool HasProperty(JsonElement obj, string name, JsonValueKind kind) =>
+        obj.TryGetProperty(name, out var value) && value.ValueKind == kind;
+
+    /// <summary>
+    /// True for the icon.png of a Thunderstore package: one in the same folder as the package's manifest.json
+    /// (<see cref="IsPackageManifest"/>). It is the picture for the package listing, not a file the mod uses, and
+    /// every package has one under the same name, so installing it would only leave a shared Mods/icon.png behind.
+    /// An icon.png with no such manifest beside it is an ordinary file of the archive and installs as before.
+    /// </summary>
+    internal static bool IsPackageIcon(string path)
+    {
+        if (!Path.GetFileName(path).Equals("icon.png", StringComparison.OrdinalIgnoreCase)) return false;
+        try { return Directory.EnumerateFiles(Path.GetDirectoryName(path)!).Any(IsPackageManifest); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
     /// <summary>Descends through wrapper folders ("ModName/ModName-1.0/...") that hold nothing else.</summary>
     internal static string FindContentRoot(string dir)
     {
@@ -288,7 +331,9 @@ public sealed class ModInstaller
 
     private void ClassifyLooseFile(InstallPlan plan, string file, string name)
     {
-        if (IsDocFile(file)) return;
+        // Docs and a Thunderstore package's manifest.json and icon.png describe the package, not the mod: nothing
+        // to install. Dropped quietly, because any warning would make every one-click install open the install dialog.
+        if (IsDocFile(file) || IsPackageManifest(file) || IsPackageIcon(file)) return;
         var ext = Path.GetExtension(file).ToLowerInvariant();
         if (ext == ".dll")
         {

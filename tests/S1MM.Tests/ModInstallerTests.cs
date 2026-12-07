@@ -51,6 +51,20 @@ public class ModInstallerTests : IDisposable
 
     private static IEnumerable<string> Targets(InstallPlan p) => p.Files.Where(f => !f.Skipped).Select(f => f.TargetRelative).OrderBy(x => x, StringComparer.Ordinal);
 
+    // The manifest.json Wood Studios archives carry beside their Mods folder (Thunderstore package format).
+    private const string ThunderstoreManifest = """
+        {
+          "name": "Arsenal",
+          "version_number": "1.4.9",
+          "website_url": "https://www.nexusmods.com/schedule1/mods/3202",
+          "description": "Fifteen new guns at Stan's",
+          "dependencies": [
+            "LavaGang-MelonLoader-0.7.3",
+            "ifBars-S1API_Forked-3.2.3"
+          ]
+        }
+        """;
+
     [Fact]
     public void Archive_with_mods_and_userdata_folders()
     {
@@ -146,6 +160,107 @@ public class ModInstallerTests : IDisposable
         var plan = Plan(zip);
         Assert.Equal(new[] { Rel("Mods", "A.dll") }, Targets(plan));
         ModInstaller.Cleanup(plan);
+    }
+
+    [Fact]
+    public void Thunderstore_package_files_at_archive_root_are_not_installed()
+    {
+        // The layout Wood Studios ships: the package files sit beside the Mods folder.
+        var zip = MakeZip("Arsenal 3202 1.4.9.zip",
+            ("manifest.json", Zip.Text(ThunderstoreManifest)),
+            ("icon.png", FakeGame.RandomBytes()),
+            ("README.md", Zip.Text("r")),
+            ("CHANGELOG.md", Zip.Text("c")),
+            ("Mods/WoodStudios.Arsenal.dll", ModDll("WoodStudios.Arsenal", "Arsenal")));
+        var plan = Plan(zip);
+
+        // Only the mod is left. The manifest and icon.png are dropped like the docs: not planned at all (not even
+        // as a skipped entry) and with no warning, which would open the install dialog on every one-click install.
+        var planned = Assert.Single(plan.Files);
+        Assert.Equal(Rel("Mods", "WoodStudios.Arsenal.dll"), planned.TargetRelative);
+        Assert.Empty(plan.Warnings);
+
+        var rec = _installer.Execute(plan);
+        Assert.False(File.Exists(G("UserData", "manifest.json")));
+        Assert.False(File.Exists(G("Mods", "icon.png")));
+        Assert.Empty(Directory.GetFiles(G("Mods"), "*.png")); // and it wasn't turned into the mod's own picture either
+        Assert.Equal(new[] { Rel("Mods", "WoodStudios.Arsenal.dll") }, rec.Files);
+    }
+
+    [Theory]
+    [InlineData("A.dll", "manifest.json", "icon.png")]                               // loose dll, no Mods folder
+    [InlineData("Wrapped/Mods/A.dll", "Wrapped/manifest.json", "Wrapped/icon.png")]  // everything inside one wrapper folder
+    public void Thunderstore_package_files_are_dropped_in_any_archive_layout(string dll, string manifest, string icon)
+    {
+        var zip = MakeZip("Layout.zip",
+            (manifest, Zip.Text(ThunderstoreManifest)), (icon, FakeGame.RandomBytes()), (dll, ModDll("A", "A")));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "A.dll") }, Targets(plan));
+        Assert.Empty(plan.Warnings);
+        ModInstaller.Cleanup(plan);
+    }
+
+    [Theory]
+    [InlineData(null)]                       // no manifest.json at all
+    [InlineData("""{"entries":[1,2,3]}""")]  // a manifest.json that isn't a Thunderstore one
+    public void Root_icon_png_without_a_package_manifest_still_installs(string? manifest)
+    {
+        var entries = new List<(string, byte[])> { ("Mods/A.dll", ModDll("A", "A")), ("icon.png", FakeGame.RandomBytes()) };
+        if (manifest != null) entries.Add(("manifest.json", Zip.Text(manifest)));
+        var plan = Plan(MakeZip("Icon.zip", entries.ToArray()));
+        Assert.Contains(Rel("Mods", "icon.png"), Targets(plan));
+        Assert.Empty(plan.Warnings);
+
+        _installer.Execute(plan);
+        Assert.True(File.Exists(G("Mods", "icon.png")));
+    }
+
+    [Fact]
+    public void Icon_in_the_mods_own_folder_is_kept_when_the_package_icon_is_dropped()
+    {
+        // Mods/<name>/icon.png is where the mod list and the in-game menu look for a mod's picture, so it stays.
+        var zip = MakeZip("Pic.zip",
+            ("manifest.json", Zip.Text(ThunderstoreManifest)),
+            ("icon.png", FakeGame.RandomBytes(seed: 1)),
+            ("Mods/A.dll", ModDll("A", "A")),
+            ("Mods/A/icon.png", FakeGame.RandomBytes(seed: 2)));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "A.dll"), Rel("Mods", "A", "icon.png") }, Targets(plan));
+
+        _installer.Execute(plan);
+        Assert.Equal(Path.GetFullPath(G("Mods", "A", "icon.png")), S1MM.InGame.ModCatalog.FindIcon(G("Mods"), "A.dll"));
+    }
+
+    [Fact]
+    public void Root_json_that_is_not_a_package_manifest_still_goes_to_userdata()
+    {
+        var zip = MakeZip("Cfg.zip",
+            ("Mods/A.dll", ModDll("A", "A")),
+            ("manifest.json", Zip.Text("""{"entries":[1,2,3]}""")),  // somebody else's manifest.json
+            ("ModA.json", Zip.Text(ThunderstoreManifest)));          // only a file called manifest.json is package metadata
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "A.dll"), Rel("UserData", "ModA.json"), Rel("UserData", "manifest.json") }, Targets(plan));
+        Assert.Empty(plan.Warnings);
+
+        _installer.Execute(plan);
+        Assert.Equal("""{"entries":[1,2,3]}""", File.ReadAllText(G("UserData", "manifest.json")));
+        Assert.Equal(ThunderstoreManifest, File.ReadAllText(G("UserData", "ModA.json")));
+    }
+
+    [Fact]
+    public void Json_inside_userdata_folder_still_installs()
+    {
+        // Only loose files beside the mod folders are package metadata; what the author put in UserData/ is theirs.
+        var zip = MakeZip("Ud.zip",
+            ("Mods/A.dll", ModDll("A", "A")),
+            ("UserData/SomeMod/settings.json", Zip.Text("""{"volume":5}""")),
+            ("UserData/manifest.json", Zip.Text(ThunderstoreManifest)));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "A.dll"), Rel("UserData", "SomeMod", "settings.json"), Rel("UserData", "manifest.json") }, Targets(plan));
+
+        _installer.Execute(plan);
+        Assert.Equal("""{"volume":5}""", File.ReadAllText(G("UserData", "SomeMod", "settings.json")));
+        Assert.Equal(ThunderstoreManifest, File.ReadAllText(G("UserData", "manifest.json")));
     }
 
     [Fact]
@@ -373,6 +488,68 @@ public class ModInstallerTests : IDisposable
         Assert.True(File.Exists(G("Mods", "A.dll")));
     }
 
+    // A Wood Studios style package for one mod: manifest.json and icon.png beside its Mods folder.
+    private string PackageZip(string mod) => MakeZip($"{mod} 1.5.0.zip",
+        ("manifest.json", Zip.Text(ThunderstoreManifest)),
+        ("icon.png", FakeGame.RandomBytes()),
+        ($"Mods/WoodStudios.{mod}.dll", ModDll($"WoodStudios.{mod}", mod)));
+
+    // What the old planner left behind: an install record that lists the given files, which are on disk.
+    private void SeedOldInstall(string mod, int nexusModId, params string[] extraFiles)
+    {
+        var files = new List<string> { Rel("Mods", $"WoodStudios.{mod}.dll") };
+        files.AddRange(extraFiles);
+        foreach (var rel in files)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(G(rel))!);
+            File.WriteAllText(G(rel), "old");
+        }
+        _registry.Records.Add(new InstallRecord { Name = mod, NexusModId = nexusModId, Files = files });
+    }
+
+    [Fact]
+    public void Update_removes_the_manifest_an_earlier_install_wrote_to_userdata()
+    {
+        // The first Wood Studios mod installed owns UserData/manifest.json.
+        SeedOldInstall("Arsenal", 3202, Rel("UserData", "manifest.json"));
+
+        var rec = _installer.Execute(Plan(PackageZip("Arsenal")), nexusModId: 3202);
+
+        // The new version no longer ships it, so the usual "delete what the update dropped" step takes it away.
+        Assert.False(File.Exists(G("UserData", "manifest.json")));
+        Assert.Equal(new[] { Rel("Mods", "WoodStudios.Arsenal.dll") }, rec.Files);
+        Assert.Same(rec, Assert.Single(_registry.Records));
+    }
+
+    [Fact]
+    public void Update_removes_the_icon_an_earlier_install_wrote_to_mods()
+    {
+        SeedOldInstall("Arsenal", 3202, Rel("Mods", "icon.png"));
+
+        var rec = _installer.Execute(Plan(PackageZip("Arsenal")), nexusModId: 3202);
+
+        Assert.False(File.Exists(G("Mods", "icon.png")));
+        Assert.Equal(new[] { Rel("Mods", "WoodStudios.Arsenal.dll") }, rec.Files);
+    }
+
+    [Fact]
+    public void Update_keeps_the_shared_icon_until_the_last_install_that_lists_it_is_updated()
+    {
+        // Every package installed by the old planner wrote (and recorded) the same Mods/icon.png.
+        SeedOldInstall("Arsenal", 3202, Rel("Mods", "icon.png"));
+        SeedOldInstall("Backpacks", 3195, Rel("Mods", "icon.png"));
+
+        var arsenal = _installer.Execute(Plan(PackageZip("Arsenal")), nexusModId: 3202);
+        Assert.True(File.Exists(G("Mods", "icon.png")), "Backpacks still lists it");
+        Assert.DoesNotContain(Rel("Mods", "icon.png"), arsenal.Files);
+        Assert.Contains(Rel("Mods", "icon.png"), _registry.Records.Single(r => r.Name == "Backpacks").Files);
+
+        var backpacks = _installer.Execute(Plan(PackageZip("Backpacks")), nexusModId: 3195);
+        Assert.False(File.Exists(G("Mods", "icon.png")), "nothing lists it any more");
+        Assert.DoesNotContain(Rel("Mods", "icon.png"), backpacks.Files);
+        Assert.Equal(2, _registry.Records.Count);
+    }
+
     [Fact]
     public void Uninstall_removes_files_including_disabled_and_prunes_folders()
     {
@@ -487,6 +664,65 @@ public class ModInstallerTests : IDisposable
     [InlineData("settings.json", false)]
     [InlineData("credits.png", true)]
     public void IsDocFile(string name, bool expected) => Assert.Equal(expected, ModInstaller.IsDocFile(name));
+
+    [Theory]
+    [InlineData("manifest.json", ThunderstoreManifest, true)]
+    [InlineData("Manifest.JSON", ThunderstoreManifest, true)]
+    [InlineData("manifest.json", """{"name":"X","version_number":"1.0.0","dependencies":[]}""", true)]
+    [InlineData("manifest.json", """{"name":"X","version_number":"1.0.0","website_url":""}""", true)]
+    [InlineData("manifest.json", """{ /* hand edited */ "name":"X","version_number":"1.0.0","dependencies":[], }""", true)]
+    [InlineData("manifest.json", """{"name":"X","version_number":"1.0.0"}""", false)]                        // nothing else Thunderstore-specific
+    [InlineData("manifest.json", """{"name":"X","version":"1.0.0","dependencies":[]}""", false)]             // "version", not "version_number"
+    [InlineData("manifest.json", """{"version_number":"1.0.0","dependencies":[]}""", false)]                 // no name
+    [InlineData("manifest.json", """{"name":"X","version_number":1,"dependencies":[]}""", false)]            // version isn't text
+    [InlineData("manifest.json", """{"name":"X","version_number":"1.0.0","dependencies":"none"}""", false)]  // dependencies isn't a list
+    [InlineData("manifest.json", """[{"name":"X","version_number":"1.0.0","dependencies":[]}]""", false)]    // not an object
+    [InlineData("manifest.json", """{"entries":[1,2,3]}""", false)]
+    [InlineData("manifest.json", "{ not json", false)]
+    [InlineData("manifest.json", "", false)]
+    [InlineData("settings.json", ThunderstoreManifest, false)]                                               // only manifest.json counts
+    public void IsPackageManifest(string fileName, string content, bool expected) =>
+        Assert.Equal(expected, ModInstaller.IsPackageManifest(_tmp.File(Path.Combine("pm", fileName), content)));
+
+    [Fact]
+    public void IsPackageManifest_reads_a_file_with_a_byte_order_mark()
+    {
+        var path = _tmp.Combine("bom", "manifest.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, ThunderstoreManifest, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+        Assert.True(ModInstaller.IsPackageManifest(path));
+    }
+
+    [Fact]
+    public void IsPackageManifest_is_false_for_a_missing_or_huge_file()
+    {
+        Assert.False(ModInstaller.IsPackageManifest(_tmp.Combine("none", "manifest.json")));
+        // A real manifest is a few hundred bytes; a huge file isn't read just because of its name.
+        var huge = ThunderstoreManifest.Replace("Fifteen new guns at Stan's", new string('x', 100_000));
+        Assert.False(ModInstaller.IsPackageManifest(_tmp.File("huge/manifest.json", huge)));
+    }
+
+    [Theory]
+    [InlineData("icon.png", "manifest.json", ThunderstoreManifest, true)]
+    [InlineData("Icon.PNG", "Manifest.JSON", ThunderstoreManifest, true)]
+    [InlineData("icon.png", "manifest.json", """{"entries":[1,2,3]}""", false)]  // that manifest.json isn't a Thunderstore one
+    [InlineData("icon.png", "settings.json", ThunderstoreManifest, false)]       // no manifest.json beside it
+    [InlineData("icon.jpg", "manifest.json", ThunderstoreManifest, false)]       // Thunderstore icons are always icon.png
+    [InlineData("logo.png", "manifest.json", ThunderstoreManifest, false)]
+    public void IsPackageIcon(string icon, string manifest, string content, bool expected)
+    {
+        _tmp.File(Path.Combine("pi", manifest), content);
+        Assert.Equal(expected, ModInstaller.IsPackageIcon(_tmp.File(Path.Combine("pi", icon), FakeGame.RandomBytes())));
+    }
+
+    [Fact]
+    public void IsPackageIcon_needs_the_manifest_in_its_own_folder()
+    {
+        _tmp.File("pi/manifest.json", ThunderstoreManifest);
+        Assert.False(ModInstaller.IsPackageIcon(_tmp.File("pi/Mods/A/icon.png", FakeGame.RandomBytes()))); // a mod's own picture, deeper down
+        Assert.False(ModInstaller.IsPackageIcon(_tmp.File("alone/icon.png", FakeGame.RandomBytes())));      // no manifest at all
+        Assert.False(ModInstaller.IsPackageIcon(_tmp.Combine("missing", "icon.png")));                      // no such folder
+    }
 
     [Theory]
     [InlineData("a.zip", true)]
