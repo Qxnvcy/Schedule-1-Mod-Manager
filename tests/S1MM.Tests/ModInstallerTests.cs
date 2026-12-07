@@ -373,6 +373,130 @@ public class ModInstallerTests : IDisposable
         Assert.True(File.Exists(G("Mods", "A.dll")));
     }
 
+    // Wood Studios archives bundle shared helper mods next to the real one, and "WoodStudios.Look.dll" sorts first.
+    private string WoodStudiosZip(string archive, string dll, string name, string version) =>
+        MakeZip(archive,
+            ("Mods/WoodStudios.Look.dll", ModDll("WoodStudios.Look", "Wood Studios Look", version: "1.3.0")),
+            ("Mods/WoodStudios.NpcFix.dll", ModDll("WoodStudios.NpcFix", "Wood Studios NPC Fix", version: "1.0.0")),
+            ($"Mods/{dll}.dll", ModDll(dll, name, version: version)),
+            ("manifest.json", Zip.Text("{}")),
+            ("icon.png", new byte[] { 1 }));
+
+    [Theory]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip", "WoodStudios.SplitWallets", "Split Wallets", "1.1.0")]
+    [InlineData("Street Talk-3241-1-0-6-1765102080.zip", "WoodStudios.StreetTalk", "Street Talk", "1.0.4")]
+    [InlineData("Tobacco Barn 3239 1.3.14 2026-12-07T10-32Z cGjsjMwBy.zip", "WoodStudios.TobaccoBarn", "Tobacco Barn", "1.3.12")]
+    // [MelonInfo] name differs from the archive name; the dll file name still matches
+    [InlineData("Prize Fighter - Boxing Career 3242 1.1.12 2026-12-07T17-33Z FR5M5OQ5R.zip", "WoodStudios.PrizeFighter", "Prize Fighter - Boxing Career (Become a Boxer)", "1.1.11")]
+    // dll name matches nothing, but the [MelonInfo] name does
+    [InlineData("Fortify Your Base 3088 9.6.5 2026-12-07T17-55Z QZg7gIHgO.7z", "HoldTheFort", "Fortify Your Base", "9.6.4")]
+    public void Archive_is_named_after_its_main_mod_not_a_bundled_helper(string archive, string dll, string name, string version)
+    {
+        var plan = Plan(WoodStudiosZip(archive, dll, name, version));
+        Assert.Equal(name, plan.SuggestedName);
+        Assert.Equal(version, plan.SuggestedVersion);
+        var rec = _installer.Execute(plan, nexusModId: 1, sourceArchive: archive);
+        Assert.Equal(name, rec.Name);
+    }
+
+    [Fact]
+    public void Earliest_name_in_the_archive_name_wins()
+    {
+        // "Arsenal (with Blow Dart)": both mods are named in it, the first is the one the archive is for.
+        var zip = MakeZip("Arsenal (with Blow Dart) 3202 1.4.9 2026-12-07T09-15Z 98KZK45pB.zip",
+            ("Mods/WoodStudios.Arsenal.dll", ModDll("WoodStudios.Arsenal", "Arsenal")),
+            ("Mods/WoodStudios.BlowDart.dll", ModDll("WoodStudios.BlowDart", "Blow Dart")),
+            ("Mods/WoodStudios.Look.dll", ModDll("WoodStudios.Look", "Wood Studios Look")));
+        Assert.Equal("Arsenal", Plan(zip).SuggestedName);
+    }
+
+    [Fact]
+    public void Archive_name_matching_no_dll_falls_back_to_the_largest_mod()
+    {
+        var dir = _tmp.Combine("dlls");
+        var small = TestAssemblies.EmitMod(Path.Combine(dir, "A.Helper.dll"), "Helper");
+        var big = TestAssemblies.EmitMod(Path.Combine(dir, "Z.Main.dll"), "Main");
+        File.AppendAllBytes(big, new byte[4096]); // trailing bytes don't stop the metadata being read
+        var plugin = TestAssemblies.EmitPlugin(Path.Combine(dir, "Loader.dll"), "Loader");
+        File.AppendAllBytes(plugin, new byte[8192]);
+
+        var main = ModInstaller.PickMainDll("renamed by the user",
+            new[] { (small, Rel("Mods", "A.Helper.dll")), (big, Rel("Mods", "Z.Main.dll")), (plugin, Rel("Plugins", "Loader.dll")) });
+
+        Assert.NotNull(main);
+        Assert.Equal("Main", main!.Meta.Name); // a mod beats a bigger plugin
+        Assert.False(main.MatchesArchive);
+    }
+
+    [Fact]
+    public void Shared_bundled_dll_survives_uninstalling_one_of_the_mods_that_ship_it()
+    {
+        var wallets = _installer.Execute(Plan(WoodStudiosZip("Split Wallets 3318 1.1.2.zip", "WoodStudios.SplitWallets", "Split Wallets", "1.1.0")),
+            nexusModId: 3318);
+        var talk = _installer.Execute(Plan(WoodStudiosZip("Street Talk 3241 1.0.6.zip", "WoodStudios.StreetTalk", "Street Talk", "1.0.4")),
+            nexusModId: 3241);
+        Assert.Equal(2, _registry.Records.Count); // distinct names, so neither replaced the other
+
+        _installer.Uninstall(wallets);
+        Assert.False(File.Exists(G("Mods", "WoodStudios.SplitWallets.dll")));
+        Assert.True(File.Exists(G("Mods", "WoodStudios.Look.dll")));
+        Assert.True(File.Exists(G("Mods", "WoodStudios.NpcFix.dll")));
+        Assert.True(File.Exists(G("Mods", "WoodStudios.StreetTalk.dll")));
+
+        _installer.Uninstall(talk);
+        Assert.False(File.Exists(G("Mods", "WoodStudios.Look.dll"))); // the last owner takes it with it
+        Assert.False(File.Exists(G("Mods", "WoodStudios.NpcFix.dll")));
+    }
+
+    [Fact]
+    public void Local_install_of_one_bundling_mod_does_not_replace_another()
+    {
+        // With both named "Wood Studios Look", the second (no Nexus ID) was taken for an update of the first
+        // and Split Wallets' own dll was deleted.
+        _installer.Execute(Plan(WoodStudiosZip("Split Wallets 3318 1.1.2.zip", "WoodStudios.SplitWallets", "Split Wallets", "1.1.0")));
+        _installer.Execute(Plan(WoodStudiosZip("Street Talk 3241 1.0.6.zip", "WoodStudios.StreetTalk", "Street Talk", "1.0.4")));
+        Assert.Equal(2, _registry.Records.Count);
+        Assert.True(File.Exists(G("Mods", "WoodStudios.SplitWallets.dll")));
+    }
+
+    [Fact]
+    public void RepairRecordNames_renames_records_named_after_a_bundled_helper()
+    {
+        var wallets = _installer.Execute(Plan(WoodStudiosZip("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip",
+            "WoodStudios.SplitWallets", "Split Wallets", "1.1.0")), nexusModId: 3318,
+            sourceArchive: @"C:\S1MM\downloads\Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip");
+        var local = _installer.Execute(Plan(WoodStudiosZip("Street Talk 3241 1.0.6.zip",
+            "WoodStudios.StreetTalk", "Street Talk", "1.0.4")), sourceArchive: @"C:\mods\Street Talk 3241 1.0.6.zip");
+        var typed = _installer.Execute(Plan(WoodStudiosZip("Tobacco Barn 3239 1.3.14.zip",
+            "WoodStudios.TobaccoBarn", "Tobacco Barn", "1.3.12")), name: "My Barn", nexusModId: 3239,
+            sourceArchive: @"C:\mods\Tobacco Barn 3239 1.3.14.zip");
+        // what older versions wrote
+        wallets.Name = "Wood Studios Look"; wallets.Version = "1.1.2";
+        local.Name = "Wood Studios Look"; local.Version = "1.3.0";
+        File.Move(G("Mods", "WoodStudios.StreetTalk.dll"), G("Mods", "WoodStudios.StreetTalk.dll.disabled"));
+
+        Assert.Equal(2, _installer.RepairRecordNames());
+
+        Assert.Equal("Split Wallets", wallets.Name);
+        Assert.Equal("1.1.2", wallets.Version); // the Nexus file version stays
+        Assert.Equal("Street Talk", local.Name);
+        Assert.Equal("1.0.4", local.Version); // was the helper's version
+        Assert.Equal("My Barn", typed.Name);
+        Assert.Equal(new[] { "My Barn", "Split Wallets", "Street Talk" },
+            new InstallRegistry(_regPath).Records.Select(r => r.Name).OrderBy(n => n, StringComparer.Ordinal));
+        Assert.Equal(0, _installer.RepairRecordNames());
+    }
+
+    [Fact]
+    public void RepairRecordNames_leaves_records_alone_when_the_archive_name_says_nothing()
+    {
+        var rec = _installer.Execute(Plan(WoodStudiosZip("download.zip", "WoodStudios.SplitWallets", "Split Wallets", "1.1.0")),
+            sourceArchive: @"C:\mods\download.zip");
+        rec.Name = "Wood Studios Look";
+        Assert.Equal(0, _installer.RepairRecordNames());
+        Assert.Equal("Wood Studios Look", rec.Name);
+    }
+
     [Fact]
     public void Uninstall_removes_files_including_disabled_and_prunes_folders()
     {

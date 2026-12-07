@@ -222,6 +222,8 @@ public partial class MainWindow : Window
         SaveSettings();
         _registry = InstallRegistry.ForGame(game);
         _installer = new ModInstaller(game, _registry);
+        try { _installer.RepairRecordNames(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Error("Couldn't repair install record names", ex); }
         LoadProfiles(game);
         UpdateGameStatus();
         RefreshAll();

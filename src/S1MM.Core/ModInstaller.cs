@@ -58,7 +58,7 @@ public sealed class ModInstaller
 
             var plan = new InstallPlan { StagingDir = staging };
             plan.SuggestedName = CleanArchiveName(Path.GetFileNameWithoutExtension(sourcePath));
-            BuildPlan(plan, staging);
+            BuildPlan(plan, staging, Path.GetFileNameWithoutExtension(sourcePath));
             return plan;
         }
         catch
@@ -183,7 +183,7 @@ public sealed class ModInstaller
     private static string CanonicalFolder(string name) =>
         KnownFolders.First(k => k.Equals(name, StringComparison.OrdinalIgnoreCase));
 
-    private void BuildPlan(InstallPlan plan, string staging)
+    private void BuildPlan(InstallPlan plan, string staging, string archiveName)
     {
         var root = FindContentRoot(staging);
 
@@ -254,18 +254,87 @@ public sealed class ModInstaller
         if (plan.Files.Count(f => !f.Skipped) == 0)
             plan.Warnings.Add("Nothing installable was found in this file.");
 
-        var mainDll = plan.Files.FirstOrDefault(f => f.TargetRelative.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
-                                                     (f.TargetRelative.StartsWith("Mods") || f.TargetRelative.StartsWith("Plugins")));
-        if (mainDll != null)
+        var main = PickMainDll(archiveName, plan.Files
+            .Where(f => IsModDll(f.TargetRelative))
+            .Select(f => (f.SourcePath, f.TargetRelative)));
+        if (main != null)
         {
-            var meta = MelonInfoReader.Read(mainDll.SourcePath);
+            var meta = main.Meta;
             if (meta.Name != null) plan.SuggestedName = meta.Name;
             plan.SuggestedVersion = meta.Version;
             if (meta.TargetRuntime is "IL2CPP" or "Mono" && _game.Runtime != GameRuntime.Unknown &&
                 !meta.TargetRuntime.Equals(_game.Runtime.ToString(), StringComparison.OrdinalIgnoreCase) &&
-                !IsLoaderManagedInPlan(plan, mainDll.TargetRelative))
-                plan.Warnings.Add($"'{Path.GetFileName(mainDll.TargetRelative)}' targets {meta.TargetRuntime} but your game is {_game.Runtime}. It probably won't load.");
+                !IsLoaderManagedInPlan(plan, main.Rel))
+                plan.Warnings.Add($"'{Path.GetFileName(main.Rel)}' targets {meta.TargetRuntime} but your game is {_game.Runtime}. It probably won't load.");
         }
+    }
+
+    private static bool IsModDll(string rel)
+    {
+        var top = rel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)[0];
+        return rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
+               (top.Equals("Mods", StringComparison.OrdinalIgnoreCase) || top.Equals("Plugins", StringComparison.OrdinalIgnoreCase));
+    }
+
+    internal sealed record MainDll(string Path, string Rel, MelonMetadata Meta, bool MatchesArchive);
+
+    /// <summary>
+    /// The dll an install is named after. Archives often bundle small shared helper mods next to the real one
+    /// (e.g. "WoodStudios.Look.dll" ships with every Wood Studios mod), so the first dll alphabetically isn't
+    /// necessarily the mod itself. In order: a dll with a [MelonInfo] name; one whose name appears earliest in
+    /// the archive name (Nexus archives start with the mod's name); a mod over a plugin; the largest; listing order.
+    /// </summary>
+    internal static MainDll? PickMainDll(string archiveName, IEnumerable<(string Path, string Rel)> dlls)
+    {
+        var candidates = dlls.Select(d =>
+        {
+            var meta = MelonInfoReader.Read(d.Path);
+            long size;
+            try { size = new FileInfo(d.Path).Length; } catch (IOException) { size = 0; } catch (UnauthorizedAccessException) { size = 0; }
+            return (d.Path, d.Rel, Meta: meta, Size: size, Keys: NameKeys(d.Path, meta));
+        }).ToList();
+        if (candidates.Count == 0) return null;
+
+        // A part every dll shares (a "WoodStudios." prefix) says nothing about which one is the mod.
+        var shared = candidates.Count > 1
+            ? candidates.Skip(1).Aggregate(new HashSet<string>(candidates[0].Keys), (acc, c) => { acc.IntersectWith(c.Keys); return acc; })
+            : new HashSet<string>();
+        var archive = NameKey(archiveName);
+
+        var best = candidates.Select((c, i) =>
+        {
+            int pos = int.MaxValue, len = 0;
+            foreach (var k in c.Keys.Where(k => !shared.Contains(k)))
+            {
+                int at = archive.IndexOf(k, StringComparison.Ordinal);
+                if (at >= 0 && (at < pos || (at == pos && k.Length > len))) { pos = at; len = k.Length; }
+            }
+            return (c, i, pos, len);
+        })
+            .OrderByDescending(x => x.c.Meta.Name != null)
+            .ThenBy(x => x.pos)
+            .ThenByDescending(x => x.len)
+            .ThenByDescending(x => x.c.Rel.StartsWith("Mods", StringComparison.OrdinalIgnoreCase))
+            .ThenByDescending(x => x.c.Size)
+            .ThenBy(x => x.i)
+            .First();
+        return new MainDll(best.c.Path, best.c.Rel, best.c.Meta, best.pos != int.MaxValue);
+    }
+
+    /// <summary>Lower-case letters and digits only, so "Split Wallets", "Split_Wallets" and "SplitWallets" compare equal.</summary>
+    private static string NameKey(string? s) =>
+        s == null ? "" : new string(s.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+
+    /// <summary>The names a dll might go by in an archive name: its [MelonInfo] name, assembly name, file name and the parts of that.</summary>
+    private static HashSet<string> NameKeys(string path, MelonMetadata meta)
+    {
+        var stem = ModScanner.StripDisabled(Path.GetFileName(path));
+        stem = Path.GetFileNameWithoutExtension(stem);
+        return new[] { meta.Name, meta.AssemblyName, stem }
+            .Concat(stem.Split('.', '_', '-', ' '))
+            .Select(NameKey)
+            .Where(k => k.Length >= 3)
+            .ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>Checks the archive plus what's already installed for a "both builds + loader plugin" layout.</summary>
@@ -407,6 +476,43 @@ public sealed class ModInstaller
         if (relativePaths.Count == 0) return;
         record.Files.AddRange(relativePaths.Except(record.Files, StringComparer.OrdinalIgnoreCase));
         _registry.Save();
+    }
+
+    /// <summary>
+    /// Renames records that earlier versions named after a bundled helper dll (e.g. four different mods all called
+    /// "Wood Studios Look"). Only a name that is the [MelonInfo] name of one of the record's own dlls is changed, and
+    /// only to the dll its archive name points at, so names the user typed or Nexus/pack names are left alone.
+    /// Returns how many records changed.
+    /// </summary>
+    public int RepairRecordNames()
+    {
+        int changed = 0;
+        foreach (var record in _registry.Records)
+        {
+            if (string.IsNullOrEmpty(record.SourceArchive)) continue;
+            var dlls = new List<(string Path, string Rel)>();
+            foreach (var rel in record.Files.Where(IsModDll))
+            {
+                var full = Path.Combine(_game.RootPath, rel);
+                if (!File.Exists(full)) full += GameConstants.DisabledSuffix;
+                if (File.Exists(full)) dlls.Add((full, rel));
+            }
+            if (dlls.Count < 2) continue;
+
+            var metas = dlls.Select(d => MelonInfoReader.Read(d.Path)).ToList();
+            var current = metas.FirstOrDefault(m => string.Equals(m.Name, record.Name, StringComparison.OrdinalIgnoreCase));
+            if (current == null) continue;
+            var main = PickMainDll(Path.GetFileNameWithoutExtension(record.SourceArchive), dlls);
+            if (main is not { MatchesArchive: true, Meta.Name: { } name } ||
+                string.Equals(name, record.Name, StringComparison.OrdinalIgnoreCase)) continue;
+
+            record.Name = name;
+            // A Nexus install's version is the Nexus file version; a local one's came from the wrong dll.
+            if (record.NexusModId == null && record.Version == current.Version) record.Version = main.Meta.Version;
+            changed++;
+        }
+        if (changed > 0) _registry.Save();
+        return changed;
     }
 
     public static void Cleanup(InstallPlan plan)
