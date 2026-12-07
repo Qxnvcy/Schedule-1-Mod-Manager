@@ -92,4 +92,50 @@ public class ProfilePacksTests : IDisposable
         Assert.Equal(ProfileMods.ReadEnabled(_mine).Order(StringComparer.OrdinalIgnoreCase),
             ProfilePacks.EnabledMods(_friend, pack).Order(StringComparer.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void A_pack_of_a_profile_skips_and_reports_a_missing_file_instead_of_failing()
+    {
+        TestAssemblies.EmitMod(P(_mine, "Mods", "On.dll"), "On");
+        // the download's record still lists a helper that is gone from disk
+        var download = new InstallRecord { Name = "On", Files = { @"Mods\On.dll", @"Mods\Gone.dll" } };
+        var zip = _tmp.Combine("pack.zip");
+
+        var result = ModPack.Export(_mine, ProfilePacks.Build(_mine, new[] { download }), zip);
+
+        Assert.Equal(1, result.Mods);
+        Assert.Equal(1, result.Files);
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal("Mods/Gone.dll", skipped.File);
+        Assert.Equal(new[] { "Mods/On.dll" }, ModPack.ReadManifest(zip)!.Mods.Single().Files);
+    }
+
+    [SymlinkFact]
+    public void A_pack_of_a_profile_packs_a_linked_mod_and_skips_a_broken_link()
+    {
+        // Vortex deploys mods as links into its staging folder
+        var staging = _tmp.Combine("vortex");
+        Directory.CreateDirectory(staging);
+        TestAssemblies.EmitMod(Path.Combine(staging, "Linked.dll"), "Linked");
+        TestAssemblies.EmitMod(Path.Combine(staging, "Broken.dll"), "Broken");
+        Directory.CreateDirectory(P(_mine, "Mods"));
+        File.CreateSymbolicLink(P(_mine, "Mods", "Linked.dll"), Path.Combine(staging, "Linked.dll"));
+        File.CreateSymbolicLink(P(_mine, "Mods", "Broken.dll"), Path.Combine(staging, "Broken.dll"));
+        File.Delete(Path.Combine(staging, "Broken.dll")); // the link stays, its target is gone
+        TestAssemblies.EmitMod(P(_mine, "Mods", "Plain.dll"), "Plain");
+        var zip = _tmp.Combine("pack.zip");
+
+        var result = ModPack.Export(_mine, ProfilePacks.Build(_mine, Array.Empty<InstallRecord>()), zip);
+
+        var skipped = Assert.Single(result.Skipped);
+        Assert.Equal("Mods/Broken.dll", skipped.File);
+        Assert.StartsWith("broken link", skipped.Reason);
+        using (var archive = ZipFile.OpenRead(zip))
+            Assert.Equal(new FileInfo(Path.Combine(staging, "Linked.dll")).Length, archive.GetEntry("Mods/Linked.dll")!.Length);
+
+        // the friend's profile turns on what was packed, and not the mod whose link was broken
+        ZipFile.ExtractToDirectory(zip, _friend.RootPath);
+        Assert.Equal(new[] { @"Mods\Linked.dll", @"Mods\Plain.dll" },
+            ProfilePacks.EnabledMods(_friend, ModPack.ReadManifest(zip)!).Order(StringComparer.OrdinalIgnoreCase));
+    }
 }
