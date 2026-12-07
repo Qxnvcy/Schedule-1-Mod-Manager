@@ -474,7 +474,107 @@ public class ModInstallerTests : IDisposable
     [InlineData("Cool-Mod-123-1-0", "Cool-Mod")]
     [InlineData("SimpleName", "SimpleName")]
     [InlineData("12345", "12345")]
+    // the old Nexus form "<name>-<mod id>-<version>-<unix time>", as found in real downloads folders
+    [InlineData("MelonLoader-1196-4-2-0-1757823752", "MelonLoader")]
+    [InlineData("POLICE OVERHAUL HYLAND ENFORCEMENT SYSTEM-1891-1-1777252075", "POLICE OVERHAUL HYLAND ENFORCEMENT SYSTEM")]
+    [InlineData("Auto Clear Completed Deals-302-1-4-3-1746865458", "Auto Clear Completed Deals")]
+    [InlineData("MelonLoader x64-702-0-6-2-1715603856", "MelonLoader x64")]
+    [InlineData("manor-380-1-1744072058", "manor")]
+    [InlineData("CartelInfluenceEnhanced-0.3.0-1225-0-30-1760633229", "CartelInfluenceEnhanced-0.3.0")]
+    [InlineData("DealsGoneWrong.IL2CPP 1.2-869-1-2-1772941291", "DealsGoneWrong.IL2CPP 1.2")]
+    [InlineData("NoKitchenInBungalow Il2Cpp 1.2.0-864-1-2-0-1767874345", "NoKitchenInBungalow Il2Cpp 1.2.0")]
     public void CleanArchiveName(string input, string expected) => Assert.Equal(expected, ModInstaller.CleanArchiveName(input));
+
+    // The form Nexus and Vortex name downloads in now: "<name> <mod id> <version> <upload time> <random id>".
+    [Theory]
+    // real names from a downloads folder
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh", "Split Wallets")]
+    [InlineData("S1API Forked 3.2.0 1194 3.2.0 2026-08-16T10-24Z KXeTeCe6i", "S1API Forked")]
+    [InlineData("S1API Forked 3.2.5 1194 3.2.5 2026-12-04T02-06Z DwYKYVENB", "S1API Forked")]
+    [InlineData("Backpacks 3195 1.0.11 2026-12-07T09-50Z Lgs3st8AA", "Backpacks")]
+    [InlineData("Edibles Kitchen 3210 1.7.5 2026-12-07T09-58Z 3y4l4hOdr", "Edibles Kitchen")]
+    [InlineData("Fortify Your Base 3088 9.6.5 2026-12-07T17-55Z QZg7gIHgO", "Fortify Your Base")]
+    [InlineData("Arsenal (with Blow Dart) 3202 1.4.9 2026-12-07T09-15Z 98KZK45pB", "Arsenal (with Blow Dart)")]
+    [InlineData("Health with Settings (Requires MelonLoader) 3174 0.3.16 2026-12-01T10-37Z 98KZK4Kwc", "Health with Settings (Requires MelonLoader)")]
+    [InlineData("Prize Fighter - Boxing Career 3242 1.1.12 2026-12-07T17-33Z FR5M5OQ5R", "Prize Fighter - Boxing Career")]
+    [InlineData("Mod Manager - Phone App 397 2.2.4 2026-08-01T00-21Z EkF6FW9uC", "Mod Manager - Phone App")]
+    [InlineData("Warehouse Always Open 189 1.0.2.6b 2026-08-25T09-18Z JlIYILIxk", "Warehouse Always Open")] // a letter in the version
+    [InlineData("Drones 1653 1.2.0a 2026-08-09T10-18Z pH8W8y8Qf", "Drones")]
+    [InlineData("HylandPulse 3369 1 2026-12-04T17-29Z hKGgG0Uj1", "HylandPulse")] // a version that is a single number
+    [InlineData("PlayerHUDPlus 2642 6 2026-09-24T21-39Z JlIYILIce", "PlayerHUDPlus")]
+    [InlineData("MyPhone (Fix for v0.4.8) 2117 1.3.0 2026-12-05T23-04Z QZg7gIH87", "MyPhone (Fix for v0.4.8)")] // another version, so part of the name
+    // the file name repeats the file's version: that is not part of the mod's name
+    [InlineData("Corner Map 1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map")]
+    [InlineData("Enhanced Storage - Backpack 0.1.6 2734 0.1.6 2026-09-27T12-30Z Yp9e9398g", "Enhanced Storage - Backpack")]
+    [InlineData("Northtown Island - MapExpansion 1.0.5 3310 1.0.5 2026-11-26T02-14Z cGjsjMjlW", "Northtown Island - MapExpansion")]
+    [InlineData("FirstShadyNational 1.0.0 2725 1 2026-09-26T03-10Z OoS2SUScS", "FirstShadyNational")] // 1.0.0 is 1
+    // a version in the middle of the name stays
+    [InlineData("DealerPlus 1.0.0 IL2CPP Vortex 3113 1 2026-11-11T15-39Z snV4VmVup", "DealerPlus 1.0.0 IL2CPP Vortex")]
+    [InlineData("More Guns Forked 1.6.6 IL2CPP 2528 1.6.6 2026-09-09T18-14Z GeQnQJQHg", "More Guns Forked 1.6.6 IL2CPP")]
+    [InlineData("Agent47Hitman V5.0.2 IL2CPP 3375 1 2026-12-04T18-03Z lBupug2Dq", "Agent47Hitman V5.0.2 IL2CPP")]
+    [InlineData("InventoryStackOverhaul V1.0.6 - IL2CPP 2586 1.0.6 2026-09-14T19-11Z pH8W8y8Zs", "InventoryStackOverhaul V1.0.6 - IL2CPP")]
+    [InlineData("PhoneScroll V1.4 NexusRelease 1638 1.4.0 2026-07-12T14-27Z ZOTvTu06o", "PhoneScroll V1.4 NexusRelease")]
+    // variants: no random id, underscores for spaces, ":" saved as "_", seconds in the time
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28Z", "Split Wallets")]
+    [InlineData("Split_Wallets_3318_1.1.2_2026-12-07T10-28Z_60MtMinZh", "Split_Wallets")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10_28Z 60MtMinZh", "Split Wallets")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28-05Z 60MtMinZh", "Split Wallets")]
+    [InlineData("Mod_2_Reloaded 123 1.0 2026-12-07T10-28Z abc", "Mod_2_Reloaded")]
+    // the version in the name: "v" in front, a dash in front, another version, a bare number
+    [InlineData("Corner Map v1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map")]
+    [InlineData("Corner Map - 1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map")]
+    [InlineData("Corner Map 1.2.0 3257 1.3.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map 1.2.0")]
+    [InlineData("Northtown Island 2 3310 2 2026-11-26T02-14Z cGjsjMjlW", "Northtown Island 2")]
+    [InlineData("Mod 3000 3310 1.0.5 2026-11-26T02-14Z cGjsjMjlW", "Mod 3000")]
+    [InlineData("1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "1.2.0")] // never leaves nothing
+    public void CleanArchiveName_strips_the_newer_nexus_download_suffix(string input, string expected) =>
+        Assert.Equal(expected, ModInstaller.CleanArchiveName(input));
+
+    [Theory]
+    // names people give a download themselves, and two Vortex folder names made from archives like that
+    [InlineData("Mod Name v1.2")]
+    [InlineData("ModName_1.0.0")]
+    [InlineData("MelonLoader.x64")]
+    [InlineData("MelonLoader.x64.1.1")]
+    // trailing numbers that belong to the name
+    [InlineData("Northtown Island 2")]
+    [InlineData("Mod 3000")]
+    [InlineData("Mod 3000 1.0.0")]
+    // nearly the newer form, but the upload time is not all there
+    [InlineData("Split Wallets 3318 1.1.2")]
+    [InlineData("Split Wallets 3318 1.1.2 60MtMinZh")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07 60MtMinZh")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28 60MtMinZh")]
+    // nearly the newer form, but a part is missing
+    [InlineData("Split Wallets 1.1.2 2026-12-07T10-28Z 60MtMinZh")]
+    [InlineData("Mod 2026-12-07T10-28Z")]
+    [InlineData("collection_p6h09p_184_2026-09-09T19-19-40Z")]
+    [InlineData("3318 1.1.2 2026-12-07T10-28Z 60MtMinZh")]
+    public void CleanArchiveName_keeps_names_that_are_not_nexus_downloads(string name) =>
+        Assert.Equal(name, ModInstaller.CleanArchiveName(name));
+
+    [Fact]
+    public void Archive_without_a_melon_name_is_named_after_its_cleaned_file_name()
+    {
+        var zip = MakeZip("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip", ("Mods/SplitWallets.dll", PlainDll("SplitWallets")));
+        var plan = Plan(zip);
+        Assert.Equal("Split Wallets", plan.SuggestedName);
+        ModInstaller.Cleanup(plan);
+    }
+
+    [Fact]
+    public void Newer_download_of_a_mod_without_a_melon_name_replaces_the_older_one()
+    {
+        // only the version, the upload time and the random id differ between the two file names
+        var v1 = MakeZip("Split Wallets 3318 1.1.0 2026-11-28T01-41Z 2LfRfqfPx.zip", ("Mods/SplitWallets.dll", PlainDll("SplitWallets")));
+        _installer.Execute(Plan(v1));
+        var v2 = MakeZip("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip", ("Mods/SplitWallets.dll", PlainDll("SplitWallets")));
+        var r2 = _installer.Execute(Plan(v2));
+
+        var rec = Assert.Single(_registry.Records);
+        Assert.Equal("Split Wallets", rec.Name);
+        Assert.Equal(r2.Id, rec.Id);
+    }
 
     [Theory]
     [InlineData("README.md", true)]
