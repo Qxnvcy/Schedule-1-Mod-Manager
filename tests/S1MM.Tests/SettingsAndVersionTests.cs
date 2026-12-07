@@ -108,4 +108,16 @@ public class VersionUtilTests
     [InlineData("1.0", "1.0.0")]
     public void Equivalent_versions_with_different_component_counts_are_not_newer(string remote, string local) =>
         Assert.False(VersionUtil.IsNewer(remote, local));
+
+    [Theory]
+    [InlineData("1.3.0", "1.2.1", 1)]
+    [InlineData("1.2.1", "1.3.0", -1)]
+    [InlineData("1.0", "1.0.0.0", 0)]
+    [InlineData("v1.10.0", "1.9.9", 1)]
+    [InlineData("abc", "1.0.0", null)] // unknown is not "older"
+    [InlineData("abc", "abc", null)]
+    [InlineData(null, "1.0", null)]
+    [InlineData("1.0", " ", null)]
+    public void Compare(string? a, string? b, int? expected) =>
+        Assert.Equal(expected, VersionUtil.Compare(a, b) is int c ? (int?)Math.Sign(c) : null);
 }

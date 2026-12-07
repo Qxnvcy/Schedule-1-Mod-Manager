@@ -375,9 +375,12 @@ public sealed class ModInstaller
             var target = Path.GetFullPath(ResolveTarget(f.TargetRelative));
             if (!target.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Refusing to write outside the game folder: {f.TargetRelative}");
+            var rel = Path.GetRelativePath(_game.RootPath, target);
+            // Still this install's file either way, so uninstalling another mod that ships it leaves it be.
+            record.Files.Add(rel);
+            if (KeepInstalledSharedDll(plan, f.SourcePath, target, rel, previous)) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(f.SourcePath, target, overwrite: true);
-            record.Files.Add(Path.GetRelativePath(_game.RootPath, target));
         }
 
         if (previous != null)
@@ -429,9 +432,41 @@ public sealed class ModInstaller
         return n;
     }
 
-    private bool IsOwnedByOther(string rel, InstallRecord self) =>
+    /// <param name="self">The install to leave out; null counts every record.</param>
+    private bool IsOwnedByOther(string rel, InstallRecord? self) =>
         _registry.Records.Any(r => !ReferenceEquals(r, self) &&
                                    r.Files.Any(f => string.Equals(f, rel, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>
+    /// Helpers several mods bundle (e.g. Mods/WoodStudios.Look.dll) must not be downgraded by installing a mod
+    /// that ships an older copy: the other mods were installed with the newer one. True (and a note in the
+    /// plan's warnings) when the installed copy is kept. Only applies to a dll another install also lists;
+    /// a mod's own files are always replaced, so choosing an older version of a mod still works.
+    /// </summary>
+    private bool KeepInstalledSharedDll(InstallPlan plan, string source, string target, string rel, InstallRecord? previous)
+    {
+        if (!rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || !File.Exists(target) || !IsOwnedByOther(rel, previous))
+            return false;
+        // Versions that can't be read or compared: replace, as before.
+        if (CompareDllVersions(target, source) is not (int cmp, var installed, var incoming) || cmp < 0) return false;
+        if (cmp > 0)
+            plan.Warnings.Add($"Kept the newer {Path.GetFileName(target)} ({installed}) already installed instead of this mod's {incoming}; other mods use it too.");
+        return true; // equal: the same version is already there
+    }
+
+    /// <summary>
+    /// Compares two copies of a dll by [MelonInfo] version, else by assembly version (0.0.0.0 counts as unset,
+    /// as many mods never set it). Null when neither pair can be compared.
+    /// </summary>
+    internal static (int Cmp, string Installed, string Incoming)? CompareDllVersions(string installedPath, string incomingPath)
+    {
+        var a = MelonInfoReader.Read(installedPath);
+        var b = MelonInfoReader.Read(incomingPath);
+        if (VersionUtil.Compare(a.Version, b.Version) is int byMelon) return (byMelon, a.Version!, b.Version!);
+        static string? Asm(MelonMetadata m) => m.AssemblyVersion is "0.0.0.0" ? null : m.AssemblyVersion;
+        if (VersionUtil.Compare(Asm(a), Asm(b)) is int byAssembly) return (byAssembly, a.AssemblyVersion!, b.AssemblyVersion!);
+        return null;
+    }
 
     private bool TryDeleteGameFile(string rel)
     {
@@ -462,12 +497,19 @@ public sealed class ModInstaller
 
     public IReadOnlyList<InstallRecord> Records => _registry.Records;
 
-    /// <summary>Finds the install record that owns a given file (e.g. a mod dll).</summary>
-    public InstallRecord? FindOwner(string fullPath)
+    /// <summary>
+    /// Finds the install record that owns a given file (e.g. a mod dll). Null when no install lists it, and
+    /// also when several do: such a file is a helper bundled with several mods (see <see cref="FindOwners"/>),
+    /// and crediting it to one of them would give it that mod's Nexus page, version and update checks.
+    /// </summary>
+    public InstallRecord? FindOwner(string fullPath) => FindOwners(fullPath) is [var only] ? only : null;
+
+    /// <summary>Every install record that lists a given file; more than one means it's bundled with several mods.</summary>
+    public IReadOnlyList<InstallRecord> FindOwners(string fullPath)
     {
         var rel = Path.GetRelativePath(_game.RootPath, ModScanner.IsDisabledName(fullPath)
             ? fullPath[..^GameConstants.DisabledSuffix.Length] : fullPath);
-        return _registry.Records.FirstOrDefault(r => r.Files.Any(f => string.Equals(f, rel, StringComparison.OrdinalIgnoreCase)));
+        return _registry.Records.Where(r => r.Files.Any(f => string.Equals(f, rel, StringComparison.OrdinalIgnoreCase))).ToList();
     }
 }
 

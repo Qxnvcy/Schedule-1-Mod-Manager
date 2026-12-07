@@ -11,6 +11,16 @@ public static class VersionUtil
         return !string.Equals(remote.Trim().TrimStart('v', 'V'), local.Trim().TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Compares two versions (&lt;0, 0, &gt;0 like <see cref="IComparable.CompareTo"/>). Null when either is
+    /// missing or not a number version, so the caller can't mistake "unknown" for "older".
+    /// </summary>
+    public static int? Compare(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b)) return null;
+        return TryParse(a, out var x) && TryParse(b, out var y) ? x.CompareTo(y) : null;
+    }
+
     private static bool TryParse(string s, out Version v)
     {
         s = s.Trim().TrimStart('v', 'V');
