@@ -434,22 +434,34 @@ public static class ConfigService
         catch (JsonException e) { return e.Message; }
     }
 
-    /// <summary>Writes the file atomically, keeping a one-deep ".bak" backup of the previous content.</summary>
-    public static void Save(string path, string text)
+    /// <summary>
+    /// Writes the file atomically, keeping a one-deep ".bak" backup of the previous content. A config that is a link
+    /// (deployed by another mod manager) is replaced with a real file rather than edited through; the message for the
+    /// log is returned. With <paramref name="gameRoot"/>, refuses to write into a folder that is itself a link.
+    /// </summary>
+    public static string? Save(string path, string text, string? gameRoot = null)
     {
+        RefuseLinkedFolder(path, gameRoot);
         var bak = path + ".bak";
-        if (File.Exists(path)) File.Copy(path, bak, overwrite: true);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, text, new UTF8Encoding(false));
-        File.Move(tmp, path, overwrite: true);
+        if (File.Exists(path)) LinkSafeFile.Copy(path, bak); // reads through a link, so the backup holds what the mod saw
+        var link = LinkSafeFile.WriteAllText(path, text, new UTF8Encoding(false));
+        return link == null ? null : LinkSafeFile.DescribeReplaced(path, link);
     }
 
-    public static bool RestoreBackup(string path)
+    public static bool RestoreBackup(string path, string? gameRoot = null)
     {
         var bak = path + ".bak";
         if (!File.Exists(bak)) return false;
-        File.Copy(bak, path, overwrite: true);
+        RefuseLinkedFolder(path, gameRoot);
+        LinkSafeFile.Copy(bak, path);
         return true;
+    }
+
+    private static void RefuseLinkedFolder(string path, string? gameRoot)
+    {
+        if (gameRoot != null && LinkSafeFile.FindLinkedFolder(gameRoot, path) is { } folder)
+            throw new IOException($"'{folder}' is a link to {LinkSafeFile.FolderLinkTargetOf(folder)} (probably deployed by another mod manager " +
+                                  "such as Vortex), so saving here would change that manager's files. Edit the config there instead.");
     }
 
     public static string PrettyJson(string text)

@@ -112,6 +112,7 @@ public partial class MainWindow
                     var p = plan;
                     var record = await Task.Run(() => installer.Execute(p, entry.Name, entry.NexusModId, entry.NexusFileId, zipPath));
                     plan = null; // Execute cleaned up its staging
+                    foreach (var replaced in p.ReplacedLinks) Log.Info(replaced);
                     StampVersions(record, replace: true);
                     done++;
                 }
