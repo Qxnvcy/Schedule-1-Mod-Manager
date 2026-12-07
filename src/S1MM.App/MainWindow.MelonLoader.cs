@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
 
 namespace S1MM.App;
@@ -29,6 +30,28 @@ public partial class MainWindow
         {
             Log.Error("Couldn't open the MelonLoader download page", ex);
             MessageBox.Show(this, $"Couldn't open your browser. Go to:\n{MelonLoaderDownloadUrl}", Title);
+        }
+    }
+
+    /// <summary>
+    /// Tells the user that <paramref name="archivePath"/> is the MelonLoader installer, which they run themselves
+    /// (it is never run from here), and offers to show the file in Explorer.
+    /// </summary>
+    private void ExplainMelonLoaderInstaller(string archivePath)
+    {
+        var answer = MessageBox.Show(this,
+            $"{Path.GetFileName(archivePath)} is the MelonLoader installer, not a mod, so nothing was put in your game folder.\n\n" +
+            "To install or update MelonLoader: close the game, open this file and run MelonLoader.Installer.exe, " +
+            "choose Schedule I and install MelonLoader v0.7.3. Start the game once, then press Refresh here.\n\n" +
+            "Show the file in File Explorer?",
+            "MelonLoader installer", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.Yes);
+        if (answer != MessageBoxResult.Yes) return;
+
+        try { Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{archivePath}\"") { UseShellExecute = true }); }
+        catch (Exception ex)
+        {
+            Log.Error($"Couldn't show {archivePath} in Explorer", ex);
+            MessageBox.Show(this, $"Couldn't open File Explorer. The file is here:\n{archivePath}", Title);
         }
     }
 }
