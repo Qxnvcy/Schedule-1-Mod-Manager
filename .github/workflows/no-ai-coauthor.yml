@@ -1,0 +1,41 @@
+# Blocks PRs whose commits or description credit an AI tool as co-author.
+# Org policy: AI use is disclosed in the PR template, never as authorship.
+name: No AI co-author lines
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check commit messages
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          PATTERN='(co-authored-by:.*(claude|anthropic|copilot|cursor|openai|chatgpt|codex|gemini|devin|aider|windsurf))|generated with \[?claude code'
+          if git log --format='--- %h%n%B' "$BASE..$HEAD" | grep -iE -B20 "$PATTERN"; then
+            echo "::error::A commit in this PR credits an AI tool as co-author. Remove the line (git commit --amend, or git rebase -i + reword) and push again."
+            exit 1
+          fi
+          echo "Commits OK"
+
+      - name: Check PR description
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          PATTERN='(co-authored-by:.*(claude|anthropic|copilot|cursor|openai|chatgpt|codex|gemini|devin|aider|windsurf))|generated with \[?claude code'
+          if printf '%s' "$BODY" | grep -iE "$PATTERN"; then
+            echo "::error::The PR description credits an AI tool. Remove that line and use the 'AI usage' section instead."
+            exit 1
+          fi
+          echo "Description OK"

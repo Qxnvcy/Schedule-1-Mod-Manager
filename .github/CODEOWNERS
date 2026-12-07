@@ -1,0 +1,5 @@
+# The lead must review changes to AI config and CI.
+/AGENTS.md          @prod-slixk
+/CLAUDE.md          @prod-slixk
+/.claude/           @prod-slixk
+/.github/           @prod-slixk
