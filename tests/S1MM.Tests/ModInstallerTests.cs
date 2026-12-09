@@ -456,6 +456,146 @@ public class ModInstallerTests : IDisposable
         Assert.Null(_installer.FindOwner(G("Mods", "Other.dll")));
     }
 
+    // ---- helpers bundled with several mods (Wood Studios mods each ship Mods/WoodStudios.Look.dll etc.) ----
+
+    private static byte[] Look(string version) => ModDll("WoodStudios.Look", "Wood Studios Look", version: version);
+
+    /// <summary>A Wood Studios style archive: the mod's own dll plus the shared helper.</summary>
+    private string WoodZip(string mod, string version, byte[] look) =>
+        MakeZip($"{mod} {version}.zip",
+            ("Mods/WoodStudios.Look.dll", look),
+            ($"Mods/WoodStudios.{mod}.dll", ModDll("WoodStudios." + mod, mod, version: version)));
+
+    [Fact]
+    public void Shared_helper_is_not_downgraded_by_a_mod_bundling_an_older_copy()
+    {
+        var newer = Look("1.3.0");
+        var tobacco = _installer.Execute(Plan(WoodZip("TobaccoBarn", "1.3.14", newer)), "Tobacco Barn", nexusModId: 3239);
+
+        var plan = Plan(WoodZip("EdiblesKitchen", "1.7.2", Look("1.2.0")));
+        var edibles = _installer.Execute(plan, "Edibles Kitchen", nexusModId: 3210);
+
+        Assert.Equal(newer, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.True(File.Exists(G("Mods", "WoodStudios.EdiblesKitchen.dll")));
+        Assert.Contains(plan.Warnings, w => w.StartsWith("Kept the newer WoodStudios.Look.dll (1.3.0) already installed") && w.Contains("1.2.0"));
+        // still listed by both, so uninstalling either keeps it for the other
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), edibles.Files);
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), new InstallRegistry(_regPath).Records.Single(r => r.Name == "Edibles Kitchen").Files);
+        _installer.Uninstall(tobacco);
+        Assert.Equal(newer, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        _installer.Uninstall(edibles);
+        Assert.False(File.Exists(G("Mods", "WoodStudios.Look.dll")));
+    }
+
+    [Fact]
+    public void Updating_a_mod_does_not_downgrade_a_helper_another_mod_shares()
+    {
+        // Edibles Kitchen lists the helper itself, but so does Tobacco Barn: still shared.
+        _installer.Execute(Plan(WoodZip("EdiblesKitchen", "1.7.5", Look("1.3.0"))), "Edibles Kitchen", nexusModId: 3210);
+        _installer.Execute(Plan(WoodZip("TobaccoBarn", "1.3.14", Look("1.3.0"))), "Tobacco Barn", nexusModId: 3239);
+        var kept = File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll"));
+
+        var plan = Plan(WoodZip("EdiblesKitchen", "1.7.3", Look("1.2.0")));
+        _installer.Execute(plan, "Edibles Kitchen", nexusModId: 3210);
+
+        Assert.Equal(kept, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Contains(plan.Warnings, w => w.Contains("WoodStudios.Look.dll (1.3.0)"));
+        Assert.Equal(2, _installer.FindOwners(G("Mods", "WoodStudios.Look.dll")).Count);
+    }
+
+    [Fact]
+    public void Shared_older_helper_is_replaced_by_a_newer_copy()
+    {
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.8", Look("1.2.0"))), "Backpacks", nexusModId: 3195);
+        var newer = Look("1.3.0");
+        var plan = Plan(WoodZip("Arsenal", "1.4.9", newer));
+        _installer.Execute(plan, "Arsenal", nexusModId: 3202);
+
+        Assert.Equal(newer, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Fact]
+    public void Shared_helper_of_the_same_version_is_left_alone()
+    {
+        var first = Look("1.3.0");
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", first)), "Backpacks", nexusModId: 3195);
+        var stamp = new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(G("Mods", "WoodStudios.Look.dll"), stamp);
+
+        var plan = Plan(WoodZip("Arsenal", "1.4.9", Look("1.3.0")));
+        var arsenal = _installer.Execute(plan, "Arsenal", nexusModId: 3202);
+
+        Assert.Equal(first, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(G("Mods", "WoodStudios.Look.dll"))); // not rewritten
+        Assert.Empty(plan.Warnings);
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), arsenal.Files);
+    }
+
+    [Fact]
+    public void A_mods_own_files_are_replaced_even_by_an_older_version()
+    {
+        // Only Backpacks lists the helper: downgrading Backpacks is the user's choice and takes it along.
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", Look("1.3.0"))), "Backpacks", nexusModId: 3195);
+        var older = Look("1.2.0");
+        var plan = Plan(WoodZip("Backpacks", "1.0.8", older));
+        _installer.Execute(plan, "Backpacks", nexusModId: 3195);
+
+        Assert.Equal(older, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Equal("1.2.0", MelonInfoReader.Read(G("Mods", "WoodStudios.Look.dll")).Version);
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Fact]
+    public void A_newer_dll_no_install_lists_is_replaced_as_before()
+    {
+        File.WriteAllBytes(G("Mods", "WoodStudios.Look.dll"), Look("1.3.0")); // placed by hand
+        var older = Look("1.2.0");
+        _installer.Execute(Plan(WoodZip("Arsenal", "1.4.9", older)), "Arsenal", nexusModId: 3202);
+        Assert.Equal(older, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+    }
+
+    [Theory]
+    [InlineData(false)] // neither copy has a readable version
+    [InlineData(true)]  // the installed copy has one, the incoming one doesn't
+    public void Shared_helper_whose_versions_cant_be_compared_is_overwritten(bool installedReadable)
+    {
+        var installed = installedReadable ? Look("1.3.0") : FakeGame.RandomBytes(2048, seed: 1);
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", installed)), "Backpacks", nexusModId: 3195);
+        var incoming = FakeGame.RandomBytes(2048, seed: 2);
+        var plan = Plan(WoodZip("Arsenal", "1.4.9", incoming));
+        var arsenal = _installer.Execute(plan, "Arsenal", nexusModId: 3202);
+
+        Assert.Equal(incoming, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), arsenal.Files);
+        Assert.DoesNotContain(plan.Warnings, w => w.StartsWith("Kept"));
+    }
+
+    [Fact]
+    public void FindOwner_reports_a_file_listed_by_two_installs_as_shared()
+    {
+        var backpacks = _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", Look("1.3.0"))), "Backpacks", nexusModId: 3195);
+        var arsenal = _installer.Execute(Plan(WoodZip("Arsenal", "1.4.9", Look("1.3.0"))), "Arsenal", nexusModId: 3202);
+
+        // the helper: no single owner, so it never gets Backpacks' Nexus ID
+        Assert.Null(_installer.FindOwner(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Null(_installer.FindOwner(G("Mods", "WoodStudios.Look.dll.disabled")));
+        var owners = _installer.FindOwners(G("Mods", "WoodStudios.Look.dll"));
+        Assert.Equal(2, owners.Count);
+        Assert.Contains(backpacks, owners);
+        Assert.Contains(arsenal, owners);
+
+        // each mod's own dll is unchanged
+        Assert.Same(backpacks, _installer.FindOwner(G("Mods", "WoodStudios.Backpacks.dll")));
+        Assert.Same(arsenal, _installer.FindOwner(G("Mods", "WoodStudios.Arsenal.dll")));
+        Assert.Same(arsenal, Assert.Single(_installer.FindOwners(G("Mods", "WoodStudios.Arsenal.dll"))));
+        Assert.Empty(_installer.FindOwners(G("Mods", "Other.dll")));
+
+        // once only one install lists it, it's that mod's file again
+        _installer.Uninstall(backpacks);
+        Assert.Same(arsenal, _installer.FindOwner(G("Mods", "WoodStudios.Look.dll")));
+    }
+
     [Fact]
     public void Installing_a_bare_dll_works()
     {

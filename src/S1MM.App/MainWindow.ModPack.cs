@@ -130,8 +130,10 @@ public partial class MainWindow
                 {
                     plan = await Task.Run(() => installer.PlanPackEntry(packDir, entry));
                     var p = plan;
+                    int notesFrom = p.Warnings.Count;
                     var record = await Task.Run(() => installer.Execute(p, entry.Name, entry.NexusModId, entry.NexusFileId, zipPath));
                     plan = null; // Execute cleaned up its staging
+                    foreach (var note in p.Warnings.Skip(notesFrom)) Log.Info($"{record.Name}: {note}"); // kept shared helpers
                     StampVersions(record, replace: true);
                     done++;
                 }

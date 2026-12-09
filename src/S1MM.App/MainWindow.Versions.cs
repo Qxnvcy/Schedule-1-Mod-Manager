@@ -27,6 +27,8 @@ public partial class MainWindow
                 var dll = Path.Combine(_game.RootPath, rel);
                 if (!File.Exists(dll)) dll += GameConstants.DisabledSuffix;
                 if (!File.Exists(dll)) continue;
+                // A helper bundled with several mods has a version of its own, not this mod's.
+                if (_installer.FindOwners(dll).Count > 1) continue;
                 var stamp = ModCatalog.StampPath(dll);
                 // When catching up, never overwrite, and skip a dll that changed after the install.
                 if (!replace && (File.Exists(stamp) || File.GetLastWriteTimeUtc(dll) > record.InstalledAt)) continue;
