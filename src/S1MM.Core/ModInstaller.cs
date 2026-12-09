@@ -18,6 +18,8 @@ public sealed class InstallPlan
     public string SuggestedName { get; set; } = "";
     public string? SuggestedVersion { get; set; }
     public bool IsMelonLoader { get; set; }
+    /// <summary>The archive is just the MelonLoader installer program: nothing in it gets installed; the user runs it.</summary>
+    public bool IsMelonLoaderInstaller { get; set; }
 }
 
 /// <summary>
@@ -29,6 +31,7 @@ public sealed class ModInstaller
     private static readonly string[] KnownFolders = { "Mods", "Plugins", "UserLibs", "UserData", "MelonLoader" };
     private static readonly string[] DocExtensions = { ".md", ".txt", ".pdf", ".url", ".html", ".htm", ".rtf", ".png", ".jpg", ".jpeg", ".gif", ".webp" };
     private static readonly string[] DocNames = { "readme", "license", "licence", "changelog", "credits", "install", "instructions" };
+    private static readonly string[] ProgramExtensions = { ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".com", ".scr", ".lnk" };
 
     private readonly GameInstall _game;
     private readonly InstallRegistry _registry;
@@ -197,6 +200,14 @@ public sealed class ModInstaller
         return false;
     }
 
+    /// <summary>Programs and scripts: MelonLoader never loads these, so they don't belong straight in Mods/ and the like.</summary>
+    internal static bool IsProgramFile(string path) =>
+        ProgramExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+    /// <summary>The official MelonLoader installer ("MelonLoader.Installer.exe"), which the user has to run.</summary>
+    internal static bool IsMelonLoaderInstallerFile(string path) =>
+        IsProgramFile(path) && Path.GetFileName(path).StartsWith("MelonLoader.Installer", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Descends through wrapper folders ("ModName/ModName-1.0/...") that hold nothing else.</summary>
     internal static string FindContentRoot(string dir)
     {
@@ -287,7 +298,10 @@ public sealed class ModInstaller
         }
 
         if (plan.Files.Count(f => !f.Skipped) == 0)
+        {
             plan.Warnings.Add("Nothing installable was found in this file.");
+            plan.IsMelonLoaderInstaller = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any(IsMelonLoaderInstallerFile);
+        }
 
         var mainDll = plan.Files.FirstOrDefault(f => f.TargetRelative.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
                                                      (f.TargetRelative.StartsWith("Mods") || f.TargetRelative.StartsWith("Plugins")));
@@ -350,6 +364,17 @@ public sealed class ModInstaller
     private void AddFile(InstallPlan plan, string source, string targetRel)
     {
         targetRel = NormalizeRel(targetRel);
+        // A program straight in Mods/, Plugins/, UserLibs/, UserData/ (or the game root) is never loaded: skip it rather
+        // than leave junk there. One inside a mod's own sub-folder (Mods/SomeMod/tool.exe) may be a helper the mod runs.
+        if (!plan.IsMelonLoader && IsProgramFile(targetRel) &&
+            targetRel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length <= 2)
+        {
+            var file = Path.GetFileName(targetRel);
+            plan.Warnings.Add(IsMelonLoaderInstallerFile(targetRel)
+                ? $"Skipped '{file}': it's the MelonLoader installer. Run it yourself to install or update MelonLoader."
+                : $"Skipped '{file}': programs aren't installed into the game. Run it yourself if the mod's instructions say to.");
+            return;
+        }
         var target = ResolveTarget(targetRel);
         bool exists = File.Exists(target);
         bool isUserConfig = targetRel.StartsWith("UserData", StringComparison.OrdinalIgnoreCase) && exists;

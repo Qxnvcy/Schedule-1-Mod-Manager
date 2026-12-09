@@ -208,8 +208,84 @@ public class ModInstallerTests : IDisposable
         var plan = Plan(zip);
         Assert.Empty(Targets(plan));
         Assert.Contains(plan.Warnings, w => w.Contains("Nothing installable"));
+        Assert.False(plan.IsMelonLoaderInstaller);
         ModInstaller.Cleanup(plan);
     }
+
+    [Theory]
+    [InlineData("MelonLoader.Installer.exe")]                         // the Nexus "MelonLoader" download (mod 1196)
+    [InlineData("MelonLoader Installer/MelonLoader.Installer.exe")]   // wrapped in a folder
+    [InlineData("MelonLoader/MelonLoader.Installer.exe")]             // in a folder named like the loader's own
+    public void MelonLoader_installer_archive_installs_nothing(string entry)
+    {
+        var zip = MakeZip("MelonLoader-1196-4-2-0-1757823752.zip", (entry, FakeGame.RandomBytes()), ("README.md", Zip.Text("r")));
+        var plan = Plan(zip);
+        Assert.True(plan.IsMelonLoaderInstaller);
+        Assert.False(plan.IsMelonLoader);
+        Assert.Empty(Targets(plan));
+        Assert.Contains(plan.Warnings, w => w.Contains("MelonLoader installer"));
+
+        // Even if it were executed, nothing lands in the game folder.
+        var record = _installer.Execute(plan);
+        Assert.Empty(record.Files);
+        Assert.False(File.Exists(G("Mods", "MelonLoader.Installer.exe")));
+        Assert.False(File.Exists(G("MelonLoader", "MelonLoader.Installer.exe")));
+    }
+
+    [Fact]
+    public void Stray_program_in_mod_archive_is_skipped_and_reported()
+    {
+        var zip = MakeZip("ModWithExe.zip",
+            ("CoolMod.dll", ModDll("CoolMod", "Cool Mod")),
+            ("Setup.exe", FakeGame.RandomBytes()),
+            ("run.bat", Zip.Text("@echo off")),
+            ("Mods/Other.dll", ModDll("Other", "Other")),
+            ("Mods/Updater.exe", FakeGame.RandomBytes(seed: 2)),
+            ("MelonLoader.Installer.exe", FakeGame.RandomBytes(seed: 3)));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "CoolMod.dll"), Rel("Mods", "Other.dll") }, Targets(plan));
+        Assert.False(plan.IsMelonLoaderInstaller); // the mod inside still installs
+        Assert.Contains(plan.Warnings, w => w.Contains("Setup.exe"));
+        Assert.Contains(plan.Warnings, w => w.Contains("run.bat"));
+        Assert.Contains(plan.Warnings, w => w.Contains("Updater.exe"));
+        Assert.Contains(plan.Warnings, w => w.Contains("MelonLoader.Installer.exe") && w.Contains("MelonLoader installer"));
+
+        var record = _installer.Execute(plan);
+        Assert.True(File.Exists(G("Mods", "CoolMod.dll")));
+        Assert.DoesNotContain(record.Files, f => f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(Directory.GetFiles(G("Mods"), "*.exe"));
+    }
+
+    [Fact]
+    public void Program_inside_a_mods_own_folder_is_kept()
+    {
+        var zip = MakeZip("Helper.zip",
+            ("Mods/ModA.dll", ModDll("ModA", "Mod A")),
+            ("Mods/ModA/tools/helper.exe", FakeGame.RandomBytes()));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "ModA.dll"), Rel("Mods", "ModA", "tools", "helper.exe") }, Targets(plan));
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Fact]
+    public void Archive_with_only_other_programs_is_not_the_melonloader_installer()
+    {
+        var zip = MakeZip("Tool.zip", ("SaveEditor.exe", FakeGame.RandomBytes()));
+        var plan = Plan(zip);
+        Assert.Empty(Targets(plan));
+        Assert.False(plan.IsMelonLoaderInstaller);
+        Assert.Contains(plan.Warnings, w => w.Contains("Nothing installable"));
+        Assert.Contains(plan.Warnings, w => w.Contains("SaveEditor.exe"));
+    }
+
+    [Theory]
+    [InlineData("MelonLoader.Installer.exe", true)]
+    [InlineData("melonloader.installer.EXE", true)]
+    [InlineData("MelonLoader.Installer.dll", false)]
+    [InlineData("MelonLoader.dll", false)]
+    [InlineData("Setup.exe", false)]
+    public void IsMelonLoaderInstallerFile(string name, bool expected) =>
+        Assert.Equal(expected, ModInstaller.IsMelonLoaderInstallerFile(name));
 
     [Fact]
     public void Existing_userdata_config_is_not_overwritten()

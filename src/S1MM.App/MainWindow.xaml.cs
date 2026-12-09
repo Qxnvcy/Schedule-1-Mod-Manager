@@ -600,6 +600,13 @@ public partial class MainWindow : Window
             var installer = _installer!;
             plan = await Task.Run(() => installer.Plan(path));
 
+            if (plan.IsMelonLoaderInstaller)
+            {
+                SetStatus($"Didn't install {Path.GetFileName(path)}: it's the MelonLoader installer, not a mod.");
+                ExplainMelonLoaderInstaller(path);
+                return false;
+            }
+
             if (askVersion && !plan.IsMelonLoader && FindInstalled(plan, modId) is { } installed)
             {
                 var incoming = string.IsNullOrWhiteSpace(version) ? plan.SuggestedVersion : version;
