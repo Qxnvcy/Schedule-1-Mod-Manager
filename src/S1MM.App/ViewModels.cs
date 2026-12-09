@@ -50,12 +50,20 @@ public sealed class ModRow : Observable
     /// <summary>Called when the user ticks/unticks the Enabled box. Returns false to revert.</summary>
     public Func<ModRow, bool, bool>? OnToggle { get; set; }
 
-    public ModRow(ModInfo mod)
+    /// <param name="bundledWith">How many installed mods ship this file; more than one makes it a shared helper.</param>
+    public ModRow(ModInfo mod, int bundledWith = 0)
     {
         Mod = mod;
         _enabled = mod.Enabled;
-        Icon = LoadIcon(mod);
+        IsBundled = bundledWith > 1;
+        // A bundled helper's X.png was saved from the Nexus page of whichever of its mods installed it first.
+        Icon = IsBundled ? null : LoadIcon(mod);
+        // It has no Nexus page of its own, so no update check: say why the Update column stays empty.
+        if (IsBundled) _updateStatus = $"Bundled with {bundledWith} mods";
     }
+
+    /// <summary>A helper dll several installed mods ship (e.g. WoodStudios.Look.dll).</summary>
+    public bool IsBundled { get; }
 
     // Same palette as the in-game menu's letter badges, so a mod keeps its colour in both places.
     private static readonly Brush[] BadgeBrushes = new[]

@@ -308,8 +308,12 @@ public partial class MainWindow
             var manifest = await Task.Run(() => ProfilePacks.Build(game, installer.Records.ToList()));
             if (manifest.Mods.Count == 0)
             {
-                MessageBox.Show(this, $"No mods are on in \"{active.Name}\", so there's nothing to export.", Title,
-                    MessageBoxButton.OK, MessageBoxImage.Information);
+                // Every mod that's on may be a missing file or a broken link (e.g. Vortex): say so rather than "none are on".
+                var why = manifest.Skipped.Count == 0
+                    ? $"No mods are on in \"{active.Name}\", so there's nothing to export."
+                    : $"None of the files of the mods that are on in \"{active.Name}\" could be read, so there's nothing to export:\n\n" +
+                      string.Join("\n", manifest.Skipped.Take(10).Select(s => $"• {s.File}: {s.Reason}"));
+                MessageBox.Show(this, why, Title, MessageBoxButton.OK, MessageBoxImage.Information);
                 return;
             }
             var dlg = new SaveFileDialog
@@ -322,8 +326,8 @@ public partial class MainWindow
             };
             if (dlg.ShowDialog(this) != true) return;
             SetStatus($"Exporting \"{active.Name}\"…");
-            var (mods, files) = await Task.Run(() => ModPack.Export(game, manifest, dlg.FileName));
-            SetStatus($"Exported \"{active.Name}\": {mods} mod(s), {files} file(s) in {Path.GetFileName(dlg.FileName)}.");
+            var result = await Task.Run(() => ModPack.Export(game, manifest, dlg.FileName));
+            SetStatus($"Exported \"{active.Name}\": {result.Mods} mod(s), {result.Files} file(s) in {Path.GetFileName(dlg.FileName)}.{ReportSkipped(result)}");
         }
         catch (Exception ex)
         {

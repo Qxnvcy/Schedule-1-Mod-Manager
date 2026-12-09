@@ -29,12 +29,12 @@ public partial class MainWindow
         try
         {
             SetStatus("Exporting mods…");
-            var (count, files) = await Task.Run(() =>
+            var result = await Task.Run(() =>
             {
                 var manifest = ModPack.Build(game, installer.Records.ToList(), mods);
                 return ModPack.Export(game, manifest, dlg.FileName);
             });
-            SetStatus($"Exported {count} mod(s), {files} file(s) to {Path.GetFileName(dlg.FileName)}.");
+            SetStatus($"Exported {result.Mods} mod(s), {result.Files} file(s) to {Path.GetFileName(dlg.FileName)}.{ReportSkipped(result)}");
         }
         catch (Exception ex)
         {
@@ -42,6 +42,26 @@ public partial class MainWindow
             MessageBox.Show(this, $"Could not export the mod pack:\n\n{ex.Message}", Title, MessageBoxButton.OK, MessageBoxImage.Error);
             SetStatus("Export failed.");
         }
+    }
+
+    /// <summary>
+    /// Logs and shows the files an export left out (missing, broken links, locked), if any. Used by Export mod pack
+    /// and Export profile. Returns text to append to the status line ("" when nothing was skipped).
+    /// </summary>
+    private string ReportSkipped(ModPackExportResult result)
+    {
+        if (result.Skipped.Count == 0) return "";
+        var list = string.Join("\n", result.Skipped.Select(s => $"  {s.File}: {s.Reason}"));
+        Log.Warn($"Mod pack export left out {result.Skipped.Count} file(s) it could not read:\n{list}");
+        const int shown = 10;
+        var preview = string.Join("\n", result.Skipped.Take(shown).Select(s => $"• {s.File}: {s.Reason}"));
+        if (result.Skipped.Count > shown) preview += $"\n…and {result.Skipped.Count - shown} more (see the log).";
+        MessageBox.Show(this,
+            $"The mod pack was saved, but {result.Skipped.Count} file(s) could not be read and were left out:\n\n{preview}\n\n" +
+            "A file deployed by another mod manager (e.g. Vortex) as a link whose target is gone shows up here; " +
+            "redeploy or reinstall that mod and export again to include it.",
+            Title, MessageBoxButton.OK, MessageBoxImage.Warning);
+        return $" Skipped {result.Skipped.Count} missing or unreadable file(s) (see the log).";
     }
 
     private async void ImportMods_Click(object sender, RoutedEventArgs e)
@@ -110,9 +130,10 @@ public partial class MainWindow
                 {
                     plan = await Task.Run(() => installer.PlanPackEntry(packDir, entry));
                     var p = plan;
+                    int notesFrom = p.Warnings.Count;
                     var record = await Task.Run(() => installer.Execute(p, entry.Name, entry.NexusModId, entry.NexusFileId, zipPath));
                     plan = null; // Execute cleaned up its staging
-                    foreach (var replaced in p.ReplacedLinks) Log.Info(replaced);
+                    foreach (var note in p.Warnings.Skip(notesFrom)) Log.Info($"{record.Name}: {note}"); // kept shared helpers
                     StampVersions(record, replace: true);
                     done++;
                 }
