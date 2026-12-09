@@ -51,19 +51,23 @@ public class ModInstallerTests : IDisposable
 
     private static IEnumerable<string> Targets(InstallPlan p) => p.Files.Where(f => !f.Skipped).Select(f => f.TargetRelative).OrderBy(x => x, StringComparer.Ordinal);
 
-    // The manifest.json Wood Studios archives carry beside their Mods folder (Thunderstore package format).
-    private const string ThunderstoreManifest = """
-        {
-          "name": "Arsenal",
-          "version_number": "1.4.9",
-          "website_url": "https://www.nexusmods.com/schedule1/mods/3202",
-          "description": "Fifteen new guns at Stan's",
-          "dependencies": [
-            "LavaGang-MelonLoader-0.7.3",
-            "ifBars-S1API_Forked-3.2.3"
-          ]
-        }
-        """;
+    // Every test class that plans an install unpacks into the same %TEMP%\S1MM\staging, and xUnit runs classes in
+    // parallel. A new folder there during a test can belong to another class (and be in use), so a test must not
+    // diff the folder or delete what it didn't create. Its archive carries a marker file nobody else has instead;
+    // the staging folder holding the marker is the one this test left behind.
+    private static string StagingParent => Path.Combine(Path.GetTempPath(), "S1MM", "staging");
+
+    private static string NewMarker() => $"marker-{Guid.NewGuid():N}.txt";
+
+    /// <summary>Deletes the staging folders <paramref name="marker"/> was unpacked into, and returns them.</summary>
+    private static List<string> RemoveStagingFoldersHolding(string marker)
+    {
+        var found = new List<string>();
+        try { found.AddRange(Directory.EnumerateDirectories(StagingParent).Where(d => File.Exists(Path.Combine(d, marker)))); }
+        catch (DirectoryNotFoundException) { /* no staging root, so nothing was left in it */ }
+        foreach (var d in found) { try { Directory.Delete(d, true); } catch { } }
+        return found;
+    }
 
     [Fact]
     public void Archive_with_mods_and_userdata_folders()
@@ -305,8 +309,84 @@ public class ModInstallerTests : IDisposable
         var plan = Plan(zip);
         Assert.Empty(Targets(plan));
         Assert.Contains(plan.Warnings, w => w.Contains("Nothing installable"));
+        Assert.False(plan.IsMelonLoaderInstaller);
         ModInstaller.Cleanup(plan);
     }
+
+    [Theory]
+    [InlineData("MelonLoader.Installer.exe")]                         // the Nexus "MelonLoader" download (mod 1196)
+    [InlineData("MelonLoader Installer/MelonLoader.Installer.exe")]   // wrapped in a folder
+    [InlineData("MelonLoader/MelonLoader.Installer.exe")]             // in a folder named like the loader's own
+    public void MelonLoader_installer_archive_installs_nothing(string entry)
+    {
+        var zip = MakeZip("MelonLoader-1196-4-2-0-1757823752.zip", (entry, FakeGame.RandomBytes()), ("README.md", Zip.Text("r")));
+        var plan = Plan(zip);
+        Assert.True(plan.IsMelonLoaderInstaller);
+        Assert.False(plan.IsMelonLoader);
+        Assert.Empty(Targets(plan));
+        Assert.Contains(plan.Warnings, w => w.Contains("MelonLoader installer"));
+
+        // Even if it were executed, nothing lands in the game folder.
+        var record = _installer.Execute(plan);
+        Assert.Empty(record.Files);
+        Assert.False(File.Exists(G("Mods", "MelonLoader.Installer.exe")));
+        Assert.False(File.Exists(G("MelonLoader", "MelonLoader.Installer.exe")));
+    }
+
+    [Fact]
+    public void Stray_program_in_mod_archive_is_skipped_and_reported()
+    {
+        var zip = MakeZip("ModWithExe.zip",
+            ("CoolMod.dll", ModDll("CoolMod", "Cool Mod")),
+            ("Setup.exe", FakeGame.RandomBytes()),
+            ("run.bat", Zip.Text("@echo off")),
+            ("Mods/Other.dll", ModDll("Other", "Other")),
+            ("Mods/Updater.exe", FakeGame.RandomBytes(seed: 2)),
+            ("MelonLoader.Installer.exe", FakeGame.RandomBytes(seed: 3)));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "CoolMod.dll"), Rel("Mods", "Other.dll") }, Targets(plan));
+        Assert.False(plan.IsMelonLoaderInstaller); // the mod inside still installs
+        Assert.Contains(plan.Warnings, w => w.Contains("Setup.exe"));
+        Assert.Contains(plan.Warnings, w => w.Contains("run.bat"));
+        Assert.Contains(plan.Warnings, w => w.Contains("Updater.exe"));
+        Assert.Contains(plan.Warnings, w => w.Contains("MelonLoader.Installer.exe") && w.Contains("MelonLoader installer"));
+
+        var record = _installer.Execute(plan);
+        Assert.True(File.Exists(G("Mods", "CoolMod.dll")));
+        Assert.DoesNotContain(record.Files, f => f.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".bat", StringComparison.OrdinalIgnoreCase));
+        Assert.Empty(Directory.GetFiles(G("Mods"), "*.exe"));
+    }
+
+    [Fact]
+    public void Program_inside_a_mods_own_folder_is_kept()
+    {
+        var zip = MakeZip("Helper.zip",
+            ("Mods/ModA.dll", ModDll("ModA", "Mod A")),
+            ("Mods/ModA/tools/helper.exe", FakeGame.RandomBytes()));
+        var plan = Plan(zip);
+        Assert.Equal(new[] { Rel("Mods", "ModA.dll"), Rel("Mods", "ModA", "tools", "helper.exe") }, Targets(plan));
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Fact]
+    public void Archive_with_only_other_programs_is_not_the_melonloader_installer()
+    {
+        var zip = MakeZip("Tool.zip", ("SaveEditor.exe", FakeGame.RandomBytes()));
+        var plan = Plan(zip);
+        Assert.Empty(Targets(plan));
+        Assert.False(plan.IsMelonLoaderInstaller);
+        Assert.Contains(plan.Warnings, w => w.Contains("Nothing installable"));
+        Assert.Contains(plan.Warnings, w => w.Contains("SaveEditor.exe"));
+    }
+
+    [Theory]
+    [InlineData("MelonLoader.Installer.exe", true)]
+    [InlineData("melonloader.installer.EXE", true)]
+    [InlineData("MelonLoader.Installer.dll", false)]
+    [InlineData("MelonLoader.dll", false)]
+    [InlineData("Setup.exe", false)]
+    public void IsMelonLoaderInstallerFile(string name, bool expected) =>
+        Assert.Equal(expected, ModInstaller.IsMelonLoaderInstallerFile(name));
 
     [Fact]
     public void Existing_userdata_config_is_not_overwritten()
@@ -380,19 +460,16 @@ public class ModInstallerTests : IDisposable
     [InlineData("Mods/../../evil.dll")]
     public void Zip_slip_is_rejected(string entry)
     {
-        var zip = MakeZip("Evil.zip", ("Mods/ok.dll", ModDll("ok", "ok")), (entry, Zip.Text("pwned")));
-        var stagingParent = Path.Combine(Path.GetTempPath(), "S1MM", "staging");
-        var outside = Path.Combine(stagingParent, "evil.dll");
+        var marker = NewMarker();
+        var zip = MakeZip("Evil.zip", (marker, Zip.Text("x")), ("Mods/ok.dll", ModDll("ok", "ok")), (entry, Zip.Text("pwned")));
+        var outside = Path.Combine(StagingParent, "evil.dll");
         var outside2 = Path.Combine(Path.GetTempPath(), "S1MM", "evil.dll");
         var before = File.Exists(outside) || File.Exists(outside2);
-        Directory.CreateDirectory(stagingParent);
-        var dirsBefore = Directory.GetDirectories(stagingParent).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         Assert.Throws<InvalidDataException>(() => _installer.Plan(zip));
 
-        // Clean up any staging folder left behind (leak is asserted separately).
-        foreach (var d in Directory.GetDirectories(stagingParent).Where(d => !dirsBefore.Contains(d)))
-            try { Directory.Delete(d, true); } catch { }
+        // Clean up this plan's staging folder if it was left behind (the leak is asserted separately).
+        RemoveStagingFoldersHolding(marker);
 
         if (!before)
         {
@@ -406,16 +483,18 @@ public class ModInstallerTests : IDisposable
     [Fact]
     public void Failed_plan_does_not_leak_staging_folder()
     {
-        var zip = MakeZip("Evil.zip", ("Mods/ok.dll", ModDll("ok", "ok")), ("../evil.dll", Zip.Text("pwned")));
-        var stagingParent = Path.Combine(Path.GetTempPath(), "S1MM", "staging");
-        Directory.CreateDirectory(stagingParent);
-        var before = Directory.GetDirectories(stagingParent).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var marker = NewMarker();
+        var zip = MakeZip("Evil.zip", (marker, Zip.Text("x")), ("Mods/ok.dll", ModDll("ok", "ok")), ("../evil.dll", Zip.Text("pwned")));
+
+        // The check below only means something if the marker is already on disk when the slip entry throws.
+        var probe = _tmp.Combine("probe");
+        Directory.CreateDirectory(probe);
+        Assert.Throws<InvalidDataException>(() => ModInstaller.ExtractArchive(zip, probe));
+        Assert.True(File.Exists(Path.Combine(probe, marker)));
 
         Assert.Throws<InvalidDataException>(() => _installer.Plan(zip));
 
-        var leaked = Directory.GetDirectories(stagingParent).Where(d => !before.Contains(d)).ToList();
-        foreach (var d in leaked) { try { Directory.Delete(d, true); } catch { } }
-        Assert.Empty(leaked);
+        Assert.Empty(RemoveStagingFoldersHolding(marker));
     }
 
     [Fact]
@@ -616,6 +695,146 @@ public class ModInstallerTests : IDisposable
         Assert.Null(_installer.FindOwner(G("Mods", "Other.dll")));
     }
 
+    // ---- helpers bundled with several mods (Wood Studios mods each ship Mods/WoodStudios.Look.dll etc.) ----
+
+    private static byte[] Look(string version) => ModDll("WoodStudios.Look", "Wood Studios Look", version: version);
+
+    /// <summary>A Wood Studios style archive: the mod's own dll plus the shared helper.</summary>
+    private string WoodZip(string mod, string version, byte[] look) =>
+        MakeZip($"{mod} {version}.zip",
+            ("Mods/WoodStudios.Look.dll", look),
+            ($"Mods/WoodStudios.{mod}.dll", ModDll("WoodStudios." + mod, mod, version: version)));
+
+    [Fact]
+    public void Shared_helper_is_not_downgraded_by_a_mod_bundling_an_older_copy()
+    {
+        var newer = Look("1.3.0");
+        var tobacco = _installer.Execute(Plan(WoodZip("TobaccoBarn", "1.3.14", newer)), "Tobacco Barn", nexusModId: 3239);
+
+        var plan = Plan(WoodZip("EdiblesKitchen", "1.7.2", Look("1.2.0")));
+        var edibles = _installer.Execute(plan, "Edibles Kitchen", nexusModId: 3210);
+
+        Assert.Equal(newer, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.True(File.Exists(G("Mods", "WoodStudios.EdiblesKitchen.dll")));
+        Assert.Contains(plan.Warnings, w => w.StartsWith("Kept the newer WoodStudios.Look.dll (1.3.0) already installed") && w.Contains("1.2.0"));
+        // still listed by both, so uninstalling either keeps it for the other
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), edibles.Files);
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), new InstallRegistry(_regPath).Records.Single(r => r.Name == "Edibles Kitchen").Files);
+        _installer.Uninstall(tobacco);
+        Assert.Equal(newer, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        _installer.Uninstall(edibles);
+        Assert.False(File.Exists(G("Mods", "WoodStudios.Look.dll")));
+    }
+
+    [Fact]
+    public void Updating_a_mod_does_not_downgrade_a_helper_another_mod_shares()
+    {
+        // Edibles Kitchen lists the helper itself, but so does Tobacco Barn: still shared.
+        _installer.Execute(Plan(WoodZip("EdiblesKitchen", "1.7.5", Look("1.3.0"))), "Edibles Kitchen", nexusModId: 3210);
+        _installer.Execute(Plan(WoodZip("TobaccoBarn", "1.3.14", Look("1.3.0"))), "Tobacco Barn", nexusModId: 3239);
+        var kept = File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll"));
+
+        var plan = Plan(WoodZip("EdiblesKitchen", "1.7.3", Look("1.2.0")));
+        _installer.Execute(plan, "Edibles Kitchen", nexusModId: 3210);
+
+        Assert.Equal(kept, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Contains(plan.Warnings, w => w.Contains("WoodStudios.Look.dll (1.3.0)"));
+        Assert.Equal(2, _installer.FindOwners(G("Mods", "WoodStudios.Look.dll")).Count);
+    }
+
+    [Fact]
+    public void Shared_older_helper_is_replaced_by_a_newer_copy()
+    {
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.8", Look("1.2.0"))), "Backpacks", nexusModId: 3195);
+        var newer = Look("1.3.0");
+        var plan = Plan(WoodZip("Arsenal", "1.4.9", newer));
+        _installer.Execute(plan, "Arsenal", nexusModId: 3202);
+
+        Assert.Equal(newer, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Fact]
+    public void Shared_helper_of_the_same_version_is_left_alone()
+    {
+        var first = Look("1.3.0");
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", first)), "Backpacks", nexusModId: 3195);
+        var stamp = new DateTime(2025, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(G("Mods", "WoodStudios.Look.dll"), stamp);
+
+        var plan = Plan(WoodZip("Arsenal", "1.4.9", Look("1.3.0")));
+        var arsenal = _installer.Execute(plan, "Arsenal", nexusModId: 3202);
+
+        Assert.Equal(first, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Equal(stamp, File.GetLastWriteTimeUtc(G("Mods", "WoodStudios.Look.dll"))); // not rewritten
+        Assert.Empty(plan.Warnings);
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), arsenal.Files);
+    }
+
+    [Fact]
+    public void A_mods_own_files_are_replaced_even_by_an_older_version()
+    {
+        // Only Backpacks lists the helper: downgrading Backpacks is the user's choice and takes it along.
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", Look("1.3.0"))), "Backpacks", nexusModId: 3195);
+        var older = Look("1.2.0");
+        var plan = Plan(WoodZip("Backpacks", "1.0.8", older));
+        _installer.Execute(plan, "Backpacks", nexusModId: 3195);
+
+        Assert.Equal(older, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Equal("1.2.0", MelonInfoReader.Read(G("Mods", "WoodStudios.Look.dll")).Version);
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Fact]
+    public void A_newer_dll_no_install_lists_is_replaced_as_before()
+    {
+        File.WriteAllBytes(G("Mods", "WoodStudios.Look.dll"), Look("1.3.0")); // placed by hand
+        var older = Look("1.2.0");
+        _installer.Execute(Plan(WoodZip("Arsenal", "1.4.9", older)), "Arsenal", nexusModId: 3202);
+        Assert.Equal(older, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+    }
+
+    [Theory]
+    [InlineData(false)] // neither copy has a readable version
+    [InlineData(true)]  // the installed copy has one, the incoming one doesn't
+    public void Shared_helper_whose_versions_cant_be_compared_is_overwritten(bool installedReadable)
+    {
+        var installed = installedReadable ? Look("1.3.0") : FakeGame.RandomBytes(2048, seed: 1);
+        _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", installed)), "Backpacks", nexusModId: 3195);
+        var incoming = FakeGame.RandomBytes(2048, seed: 2);
+        var plan = Plan(WoodZip("Arsenal", "1.4.9", incoming));
+        var arsenal = _installer.Execute(plan, "Arsenal", nexusModId: 3202);
+
+        Assert.Equal(incoming, File.ReadAllBytes(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Contains(Rel("Mods", "WoodStudios.Look.dll"), arsenal.Files);
+        Assert.DoesNotContain(plan.Warnings, w => w.StartsWith("Kept"));
+    }
+
+    [Fact]
+    public void FindOwner_reports_a_file_listed_by_two_installs_as_shared()
+    {
+        var backpacks = _installer.Execute(Plan(WoodZip("Backpacks", "1.0.11", Look("1.3.0"))), "Backpacks", nexusModId: 3195);
+        var arsenal = _installer.Execute(Plan(WoodZip("Arsenal", "1.4.9", Look("1.3.0"))), "Arsenal", nexusModId: 3202);
+
+        // the helper: no single owner, so it never gets Backpacks' Nexus ID
+        Assert.Null(_installer.FindOwner(G("Mods", "WoodStudios.Look.dll")));
+        Assert.Null(_installer.FindOwner(G("Mods", "WoodStudios.Look.dll.disabled")));
+        var owners = _installer.FindOwners(G("Mods", "WoodStudios.Look.dll"));
+        Assert.Equal(2, owners.Count);
+        Assert.Contains(backpacks, owners);
+        Assert.Contains(arsenal, owners);
+
+        // each mod's own dll is unchanged
+        Assert.Same(backpacks, _installer.FindOwner(G("Mods", "WoodStudios.Backpacks.dll")));
+        Assert.Same(arsenal, _installer.FindOwner(G("Mods", "WoodStudios.Arsenal.dll")));
+        Assert.Same(arsenal, Assert.Single(_installer.FindOwners(G("Mods", "WoodStudios.Arsenal.dll"))));
+        Assert.Empty(_installer.FindOwners(G("Mods", "Other.dll")));
+
+        // once only one install lists it, it's that mod's file again
+        _installer.Uninstall(backpacks);
+        Assert.Same(arsenal, _installer.FindOwner(G("Mods", "WoodStudios.Look.dll")));
+    }
+
     [Fact]
     public void Installing_a_bare_dll_works()
     {
@@ -651,7 +870,107 @@ public class ModInstallerTests : IDisposable
     [InlineData("Cool-Mod-123-1-0", "Cool-Mod")]
     [InlineData("SimpleName", "SimpleName")]
     [InlineData("12345", "12345")]
+    // the old Nexus form "<name>-<mod id>-<version>-<unix time>", as found in real downloads folders
+    [InlineData("MelonLoader-1196-4-2-0-1757823752", "MelonLoader")]
+    [InlineData("POLICE OVERHAUL HYLAND ENFORCEMENT SYSTEM-1891-1-1777252075", "POLICE OVERHAUL HYLAND ENFORCEMENT SYSTEM")]
+    [InlineData("Auto Clear Completed Deals-302-1-4-3-1746865458", "Auto Clear Completed Deals")]
+    [InlineData("MelonLoader x64-702-0-6-2-1715603856", "MelonLoader x64")]
+    [InlineData("manor-380-1-1744072058", "manor")]
+    [InlineData("CartelInfluenceEnhanced-0.3.0-1225-0-30-1760633229", "CartelInfluenceEnhanced-0.3.0")]
+    [InlineData("DealsGoneWrong.IL2CPP 1.2-869-1-2-1772941291", "DealsGoneWrong.IL2CPP 1.2")]
+    [InlineData("NoKitchenInBungalow Il2Cpp 1.2.0-864-1-2-0-1767874345", "NoKitchenInBungalow Il2Cpp 1.2.0")]
     public void CleanArchiveName(string input, string expected) => Assert.Equal(expected, ModInstaller.CleanArchiveName(input));
+
+    // The form Nexus and Vortex name downloads in now: "<name> <mod id> <version> <upload time> <random id>".
+    [Theory]
+    // real names from a downloads folder
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh", "Split Wallets")]
+    [InlineData("S1API Forked 3.2.0 1194 3.2.0 2026-08-16T10-24Z KXeTeCe6i", "S1API Forked")]
+    [InlineData("S1API Forked 3.2.5 1194 3.2.5 2026-12-04T02-06Z DwYKYVENB", "S1API Forked")]
+    [InlineData("Backpacks 3195 1.0.11 2026-12-07T09-50Z Lgs3st8AA", "Backpacks")]
+    [InlineData("Edibles Kitchen 3210 1.7.5 2026-12-07T09-58Z 3y4l4hOdr", "Edibles Kitchen")]
+    [InlineData("Fortify Your Base 3088 9.6.5 2026-12-07T17-55Z QZg7gIHgO", "Fortify Your Base")]
+    [InlineData("Arsenal (with Blow Dart) 3202 1.4.9 2026-12-07T09-15Z 98KZK45pB", "Arsenal (with Blow Dart)")]
+    [InlineData("Health with Settings (Requires MelonLoader) 3174 0.3.16 2026-12-01T10-37Z 98KZK4Kwc", "Health with Settings (Requires MelonLoader)")]
+    [InlineData("Prize Fighter - Boxing Career 3242 1.1.12 2026-12-07T17-33Z FR5M5OQ5R", "Prize Fighter - Boxing Career")]
+    [InlineData("Mod Manager - Phone App 397 2.2.4 2026-08-01T00-21Z EkF6FW9uC", "Mod Manager - Phone App")]
+    [InlineData("Warehouse Always Open 189 1.0.2.6b 2026-08-25T09-18Z JlIYILIxk", "Warehouse Always Open")] // a letter in the version
+    [InlineData("Drones 1653 1.2.0a 2026-08-09T10-18Z pH8W8y8Qf", "Drones")]
+    [InlineData("HylandPulse 3369 1 2026-12-04T17-29Z hKGgG0Uj1", "HylandPulse")] // a version that is a single number
+    [InlineData("PlayerHUDPlus 2642 6 2026-09-24T21-39Z JlIYILIce", "PlayerHUDPlus")]
+    [InlineData("MyPhone (Fix for v0.4.8) 2117 1.3.0 2026-12-05T23-04Z QZg7gIH87", "MyPhone (Fix for v0.4.8)")] // another version, so part of the name
+    // the file name repeats the file's version: that is not part of the mod's name
+    [InlineData("Corner Map 1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map")]
+    [InlineData("Enhanced Storage - Backpack 0.1.6 2734 0.1.6 2026-09-27T12-30Z Yp9e9398g", "Enhanced Storage - Backpack")]
+    [InlineData("Northtown Island - MapExpansion 1.0.5 3310 1.0.5 2026-11-26T02-14Z cGjsjMjlW", "Northtown Island - MapExpansion")]
+    [InlineData("FirstShadyNational 1.0.0 2725 1 2026-09-26T03-10Z OoS2SUScS", "FirstShadyNational")] // 1.0.0 is 1
+    // a version in the middle of the name stays
+    [InlineData("DealerPlus 1.0.0 IL2CPP Vortex 3113 1 2026-11-11T15-39Z snV4VmVup", "DealerPlus 1.0.0 IL2CPP Vortex")]
+    [InlineData("More Guns Forked 1.6.6 IL2CPP 2528 1.6.6 2026-09-09T18-14Z GeQnQJQHg", "More Guns Forked 1.6.6 IL2CPP")]
+    [InlineData("Agent47Hitman V5.0.2 IL2CPP 3375 1 2026-12-04T18-03Z lBupug2Dq", "Agent47Hitman V5.0.2 IL2CPP")]
+    [InlineData("InventoryStackOverhaul V1.0.6 - IL2CPP 2586 1.0.6 2026-09-14T19-11Z pH8W8y8Zs", "InventoryStackOverhaul V1.0.6 - IL2CPP")]
+    [InlineData("PhoneScroll V1.4 NexusRelease 1638 1.4.0 2026-07-12T14-27Z ZOTvTu06o", "PhoneScroll V1.4 NexusRelease")]
+    // variants: no random id, underscores for spaces, ":" saved as "_", seconds in the time
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28Z", "Split Wallets")]
+    [InlineData("Split_Wallets_3318_1.1.2_2026-12-07T10-28Z_60MtMinZh", "Split_Wallets")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10_28Z 60MtMinZh", "Split Wallets")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28-05Z 60MtMinZh", "Split Wallets")]
+    [InlineData("Mod_2_Reloaded 123 1.0 2026-12-07T10-28Z abc", "Mod_2_Reloaded")]
+    // the version in the name: "v" in front, a dash in front, another version, a bare number
+    [InlineData("Corner Map v1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map")]
+    [InlineData("Corner Map - 1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map")]
+    [InlineData("Corner Map 1.2.0 3257 1.3.0 2026-11-26T02-57Z gTnynDnAE", "Corner Map 1.2.0")]
+    [InlineData("Northtown Island 2 3310 2 2026-11-26T02-14Z cGjsjMjlW", "Northtown Island 2")]
+    [InlineData("Mod 3000 3310 1.0.5 2026-11-26T02-14Z cGjsjMjlW", "Mod 3000")]
+    [InlineData("1.2.0 3257 1.2.0 2026-11-26T02-57Z gTnynDnAE", "1.2.0")] // never leaves nothing
+    public void CleanArchiveName_strips_the_newer_nexus_download_suffix(string input, string expected) =>
+        Assert.Equal(expected, ModInstaller.CleanArchiveName(input));
+
+    [Theory]
+    // names people give a download themselves, and two Vortex folder names made from archives like that
+    [InlineData("Mod Name v1.2")]
+    [InlineData("ModName_1.0.0")]
+    [InlineData("MelonLoader.x64")]
+    [InlineData("MelonLoader.x64.1.1")]
+    // trailing numbers that belong to the name
+    [InlineData("Northtown Island 2")]
+    [InlineData("Mod 3000")]
+    [InlineData("Mod 3000 1.0.0")]
+    // nearly the newer form, but the upload time is not all there
+    [InlineData("Split Wallets 3318 1.1.2")]
+    [InlineData("Split Wallets 3318 1.1.2 60MtMinZh")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07 60MtMinZh")]
+    [InlineData("Split Wallets 3318 1.1.2 2026-12-07T10-28 60MtMinZh")]
+    // nearly the newer form, but a part is missing
+    [InlineData("Split Wallets 1.1.2 2026-12-07T10-28Z 60MtMinZh")]
+    [InlineData("Mod 2026-12-07T10-28Z")]
+    [InlineData("collection_p6h09p_184_2026-09-09T19-19-40Z")]
+    [InlineData("3318 1.1.2 2026-12-07T10-28Z 60MtMinZh")]
+    public void CleanArchiveName_keeps_names_that_are_not_nexus_downloads(string name) =>
+        Assert.Equal(name, ModInstaller.CleanArchiveName(name));
+
+    [Fact]
+    public void Archive_without_a_melon_name_is_named_after_its_cleaned_file_name()
+    {
+        var zip = MakeZip("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip", ("Mods/SplitWallets.dll", PlainDll("SplitWallets")));
+        var plan = Plan(zip);
+        Assert.Equal("Split Wallets", plan.SuggestedName);
+        ModInstaller.Cleanup(plan);
+    }
+
+    [Fact]
+    public void Newer_download_of_a_mod_without_a_melon_name_replaces_the_older_one()
+    {
+        // only the version, the upload time and the random id differ between the two file names
+        var v1 = MakeZip("Split Wallets 3318 1.1.0 2026-11-28T01-41Z 2LfRfqfPx.zip", ("Mods/SplitWallets.dll", PlainDll("SplitWallets")));
+        _installer.Execute(Plan(v1));
+        var v2 = MakeZip("Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh.zip", ("Mods/SplitWallets.dll", PlainDll("SplitWallets")));
+        var r2 = _installer.Execute(Plan(v2));
+
+        var rec = Assert.Single(_registry.Records);
+        Assert.Equal("Split Wallets", rec.Name);
+        Assert.Equal(r2.Id, rec.Id);
+    }
 
     [Theory]
     [InlineData("README.md", true)]
