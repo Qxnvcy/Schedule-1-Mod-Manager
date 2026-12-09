@@ -337,7 +337,9 @@ public sealed class ModInstaller
 
     private void ClassifyLooseFile(InstallPlan plan, string file, string name)
     {
-        if (IsDocFile(file)) return;
+        // Docs and a Thunderstore package's manifest.json and icon.png describe the package, not the mod: nothing
+        // to install. Dropped quietly, because any warning would make every one-click install open the install dialog.
+        if (IsDocFile(file) || IsPackageManifest(file) || IsPackageIcon(file)) return;
         var ext = Path.GetExtension(file).ToLowerInvariant();
         if (ext == ".dll")
         {
