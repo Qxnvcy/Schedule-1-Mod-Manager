@@ -251,24 +251,28 @@ public partial class MainWindow : Window
         UpdateGameStatus();
         StampInstalledVersions();
         var mods = ModScanner.Scan(_game);
-        foreach (var m in mods) m.Version = ModCatalog.StampedVersion(m.FilePath) ?? m.Version;
+        // How many installs ship each file: more than one means a helper bundled with several mods.
+        var bundledWith = mods.ToDictionary(m => m, m => _installer?.FindOwners(m.FilePath).Count ?? 0);
+        // A bundled helper shows its own version: its stamp holds the version of whichever mod wrote it.
+        foreach (var m in mods.Where(m => bundledWith[m] <= 1)) m.Version = ModCatalog.StampedVersion(m.FilePath) ?? m.Version;
         _configs = ConfigService.Scan(_game);
         ConfigService.LinkConfigsToMods(mods, _configs);
 
         // keep update-check results across refreshes
         // (keys can repeat, e.g. X.dll next to X.dll.disabled or the same dll in a sub-folder, so no ToDictionary)
         var oldStatus = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-        foreach (var r in _modRows) oldStatus.TryAdd(r.Mod.BaseFileName + "|" + r.Mod.Location, r.UpdateStatus);
+        foreach (var r in _modRows.Where(r => !r.IsBundled)) oldStatus.TryAdd(r.Mod.BaseFileName + "|" + r.Mod.Location, r.UpdateStatus);
         _modRows.Clear();
         foreach (var m in mods)
         {
+            // FindOwner is null for a bundled helper, so it never gets one of its mods' Nexus IDs (or update checks).
             if (m.NexusModId == null && _installer?.FindOwner(m.FilePath) is { NexusModId: int id }) m.NexusModId = id;
-            var row = new ModRow(m)
+            var row = new ModRow(m, bundledWith[m])
             {
                 OnToggle = ToggleMod,
                 RuntimeMismatch = ModScanner.IsRuntimeMismatch(m, _game.Runtime, mods),
             };
-            if (oldStatus.TryGetValue(m.BaseFileName + "|" + m.Location, out var st)) row.UpdateStatus = st;
+            if (!row.IsBundled && oldStatus.TryGetValue(m.BaseFileName + "|" + m.Location, out var st)) row.UpdateStatus = st;
             _modRows.Add(row);
         }
         ApplyModFilter();
@@ -404,14 +408,23 @@ public partial class MainWindow : Window
 
         var records = new List<InstallRecord>();
         var looseFiles = new List<string>();
+        var bundled = new List<string>();
         foreach (var r in rows)
         {
-            var rec = _installer!.FindOwner(r.Mod.FilePath);
-            if (rec != null) { if (!records.Contains(rec)) records.Add(rec); }
+            // A helper several mods ship belongs to them all: it goes when the last of them is uninstalled.
+            var owners = _installer!.FindOwners(r.Mod.FilePath);
+            if (owners.Count > 1) bundled.Add($"{r.Mod.FileName} — bundled with {owners.Count} mods ({string.Join(", ", owners.Select(o => o.Name))}), stays until they're uninstalled");
+            else if (owners.Count == 1) { if (!records.Contains(owners[0])) records.Add(owners[0]); }
             else looseFiles.Add(r.Mod.FilePath);
+        }
+        if (records.Count == 0 && looseFiles.Count == 0)
+        {
+            MessageBox.Show(this, string.Join("\n", bundled.Select(b => "• " + b)), Title, MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
         }
 
         var msg = "Uninstall the selected mod(s)?\n\n";
+        foreach (var b in bundled) msg += $"• {b}\n";
         foreach (var rec in records) msg += $"• {rec.Name} — {rec.Files.Count} file(s) installed by this manager\n";
         foreach (var f in looseFiles) msg += $"• {Path.GetFileName(f)} (moved to the Recycle Bin)\n";
         if (MessageBox.Show(this, msg, Title, MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
@@ -589,6 +602,13 @@ public partial class MainWindow : Window
             var installer = _installer!;
             plan = await Task.Run(() => installer.Plan(path));
 
+            if (plan.IsMelonLoaderInstaller)
+            {
+                SetStatus($"Didn't install {Path.GetFileName(path)}: it's the MelonLoader installer, not a mod.");
+                ExplainMelonLoaderInstaller(path);
+                return false;
+            }
+
             if (askVersion && !plan.IsMelonLoader && FindInstalled(plan, modId) is { } installed)
             {
                 var incoming = string.IsNullOrWhiteSpace(version) ? plan.SuggestedVersion : version;
@@ -623,8 +643,12 @@ public partial class MainWindow : Window
             if (!string.IsNullOrWhiteSpace(version)) plan.SuggestedVersion = version;
 
             var p = plan;
+            int notesFrom = p.Warnings.Count;
             var record = await Task.Run(() => installer.Execute(p, name, modId, fileId, path));
             plan = null; // Execute cleaned up staging
+            // Execute adds a note for each shared helper it kept because the installed copy is newer.
+            var notes = string.Join(" ", p.Warnings.Skip(notesFrom));
+            if (notes.Length > 0) Log.Info($"{record.Name}: {notes}");
             StampVersions(record, replace: true);
             if (modId is int nexusId)
             {
@@ -633,7 +657,7 @@ public partial class MainWindow : Window
                 catch (Exception ex) { Log.Error($"Couldn't get the Nexus icon for mod {nexusId}", ex); } // the install still succeeded
             }
             RefreshAll();
-            SetStatus($"Installed {record.Name} ({record.Files.Count} file(s)).");
+            SetStatus($"Installed {record.Name} ({record.Files.Count} file(s)).{(notes.Length > 0 ? " " + notes : "")}");
             if (!_game!.MelonLoaderInstalled && !p.IsMelonLoader)
                 SetStatus($"Installed {record.Name}. Note: MelonLoader isn't installed, so mods won't load until it is.");
             return true;

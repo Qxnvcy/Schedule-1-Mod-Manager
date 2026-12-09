@@ -71,7 +71,8 @@ public static class ModScanner
             DownloadLink = meta.DownloadLink,
             TargetRuntime = meta.TargetRuntime,
             IsMelonMod = meta.IsMelon,
-            SizeBytes = fi.Exists ? fi.Length : 0,
+            // a symlink (e.g. deployed by Vortex) has length 0 itself; report its target's size
+            SizeBytes = FileLinks.ContentLength(path),
             Modified = fi.Exists ? fi.LastWriteTime : default,
             NexusModId = NexusLinks.TryParseModId(meta.DownloadLink),
         };

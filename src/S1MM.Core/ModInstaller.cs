@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SharpCompress.Archives;
 
 namespace S1MM.Core;
@@ -17,6 +18,8 @@ public sealed class InstallPlan
     public string SuggestedName { get; set; } = "";
     public string? SuggestedVersion { get; set; }
     public bool IsMelonLoader { get; set; }
+    /// <summary>The archive is just the MelonLoader installer program: nothing in it gets installed; the user runs it.</summary>
+    public bool IsMelonLoaderInstaller { get; set; }
 }
 
 /// <summary>
@@ -28,6 +31,7 @@ public sealed class ModInstaller
     private static readonly string[] KnownFolders = { "Mods", "Plugins", "UserLibs", "UserData", "MelonLoader" };
     private static readonly string[] DocExtensions = { ".md", ".txt", ".pdf", ".url", ".html", ".htm", ".rtf", ".png", ".jpg", ".jpeg", ".gif", ".webp" };
     private static readonly string[] DocNames = { "readme", "license", "licence", "changelog", "credits", "install", "instructions" };
+    private static readonly string[] ProgramExtensions = { ".exe", ".msi", ".bat", ".cmd", ".ps1", ".vbs", ".com", ".scr", ".lnk" };
 
     private readonly GameInstall _game;
     private readonly InstallRegistry _registry;
@@ -142,14 +146,48 @@ public sealed class ModInstaller
         return target;
     }
 
+    /// <summary>
+    /// "Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh": what Nexus and Vortex name a download now. That is the
+    /// file's name, the mod id, the file version, the upload time (colons turned into dashes) and a random id.
+    /// The id may be missing and underscores may stand in for the spaces. Only a name with the time stamp matches.
+    /// </summary>
+    private static readonly Regex NexusDownloadName = new(
+        @"^(?<name>.+?)[ _]\d+[ _](?<version>[^\s_]+)[ _]\d{4}-\d{2}-\d{2}T\d{2}[-_]\d{2}(?:[-_]\d{2})?Z(?:[ _][A-Za-z0-9]+)?$",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>A version that ends a name: "1.2.0", "v1.2" or "1.0.2.6b". A bare number ("Northtown Island 2") is not one.</summary>
+    private static readonly Regex TrailingVersion = new(
+        @"[ _]+(?:v\d+(?:\.\d+)*|\d+(?:\.\d+)+)[a-z]?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     internal static string CleanArchiveName(string name)
     {
-        // Nexus archives look like "Cool Mod-123-1-2-0-1712345678"
+        // Nexus and Vortex downloads look like "Cool Mod 123 1.2.0 2026-12-07T10-28Z KXeTeCe6i"
+        var download = NexusDownloadName.Match(name);
+        if (download.Success)
+        {
+            var modName = WithoutRepeatedVersion(download.Groups["name"].Value.Trim(), download.Groups["version"].Value);
+            if (modName.Length > 0) return modName;
+        }
+
+        // Older Nexus archives look like "Cool Mod-123-1-2-0-1712345678"
         var parts = name.Split('-');
         int cut = parts.Length;
         while (cut > 1 && parts[cut - 1].Trim().All(char.IsDigit)) cut--;
         var cleaned = string.Join("-", parts.Take(cut)).Trim();
         return cleaned.Length > 0 ? cleaned : name;
+    }
+
+    /// <summary>"S1API Forked 3.2.0" for the 3.2.0 file: the file's version isn't part of the mod's name.</summary>
+    private static string WithoutRepeatedVersion(string name, string version)
+    {
+        var tail = TrailingVersion.Match(name);
+        if (!tail.Success) return name;
+        // IsNewer is false both ways only for the same version ("1.0.0" is "1"); any other version stays in the name.
+        var shown = tail.Value.Trim(' ', '_');
+        if (VersionUtil.IsNewer(shown, version) || VersionUtil.IsNewer(version, shown)) return name;
+        var rest = name[..tail.Index].TrimEnd(' ', '_', '-');
+        return rest.Length > 0 ? rest : name;
     }
 
     internal static bool IsDocFile(string path)
@@ -161,6 +199,14 @@ public sealed class ModInstaller
         if (DocNames.Any(d => name.StartsWith(d)) && (ext.Length == 0 || DocExtensions.Contains(ext))) return true;
         return false;
     }
+
+    /// <summary>Programs and scripts: MelonLoader never loads these, so they don't belong straight in Mods/ and the like.</summary>
+    internal static bool IsProgramFile(string path) =>
+        ProgramExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+    /// <summary>The official MelonLoader installer ("MelonLoader.Installer.exe"), which the user has to run.</summary>
+    internal static bool IsMelonLoaderInstallerFile(string path) =>
+        IsProgramFile(path) && Path.GetFileName(path).StartsWith("MelonLoader.Installer", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Descends through wrapper folders ("ModName/ModName-1.0/...") that hold nothing else.</summary>
     internal static string FindContentRoot(string dir)
@@ -252,7 +298,10 @@ public sealed class ModInstaller
         }
 
         if (plan.Files.Count(f => !f.Skipped) == 0)
+        {
             plan.Warnings.Add("Nothing installable was found in this file.");
+            plan.IsMelonLoaderInstaller = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Any(IsMelonLoaderInstallerFile);
+        }
 
         var main = PickMainDll(archiveName, plan.Files
             .Where(f => IsModDll(f.TargetRelative))
@@ -357,7 +406,9 @@ public sealed class ModInstaller
 
     private void ClassifyLooseFile(InstallPlan plan, string file, string name)
     {
-        if (IsDocFile(file)) return;
+        // Docs and a Thunderstore package's manifest.json and icon.png describe the package, not the mod: nothing
+        // to install. Dropped quietly, because any warning would make every one-click install open the install dialog.
+        if (IsDocFile(file) || IsPackageManifest(file) || IsPackageIcon(file)) return;
         var ext = Path.GetExtension(file).ToLowerInvariant();
         if (ext == ".dll")
         {
@@ -384,6 +435,17 @@ public sealed class ModInstaller
     private void AddFile(InstallPlan plan, string source, string targetRel)
     {
         targetRel = NormalizeRel(targetRel);
+        // A program straight in Mods/, Plugins/, UserLibs/, UserData/ (or the game root) is never loaded: skip it rather
+        // than leave junk there. One inside a mod's own sub-folder (Mods/SomeMod/tool.exe) may be a helper the mod runs.
+        if (!plan.IsMelonLoader && IsProgramFile(targetRel) &&
+            targetRel.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Length <= 2)
+        {
+            var file = Path.GetFileName(targetRel);
+            plan.Warnings.Add(IsMelonLoaderInstallerFile(targetRel)
+                ? $"Skipped '{file}': it's the MelonLoader installer. Run it yourself to install or update MelonLoader."
+                : $"Skipped '{file}': programs aren't installed into the game. Run it yourself if the mod's instructions say to.");
+            return;
+        }
         var target = ResolveTarget(targetRel);
         bool exists = File.Exists(target);
         bool isUserConfig = targetRel.StartsWith("UserData", StringComparison.OrdinalIgnoreCase) && exists;
@@ -444,9 +506,12 @@ public sealed class ModInstaller
             var target = Path.GetFullPath(ResolveTarget(f.TargetRelative));
             if (!target.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Refusing to write outside the game folder: {f.TargetRelative}");
+            var rel = Path.GetRelativePath(_game.RootPath, target);
+            // Still this install's file either way, so uninstalling another mod that ships it leaves it be.
+            record.Files.Add(rel);
+            if (KeepInstalledSharedDll(plan, f.SourcePath, target, rel, previous)) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             File.Copy(f.SourcePath, target, overwrite: true);
-            record.Files.Add(Path.GetRelativePath(_game.RootPath, target));
         }
 
         if (previous != null)
@@ -535,9 +600,41 @@ public sealed class ModInstaller
         return n;
     }
 
-    private bool IsOwnedByOther(string rel, InstallRecord self) =>
+    /// <param name="self">The install to leave out; null counts every record.</param>
+    private bool IsOwnedByOther(string rel, InstallRecord? self) =>
         _registry.Records.Any(r => !ReferenceEquals(r, self) &&
                                    r.Files.Any(f => string.Equals(f, rel, StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>
+    /// Helpers several mods bundle (e.g. Mods/WoodStudios.Look.dll) must not be downgraded by installing a mod
+    /// that ships an older copy: the other mods were installed with the newer one. True (and a note in the
+    /// plan's warnings) when the installed copy is kept. Only applies to a dll another install also lists;
+    /// a mod's own files are always replaced, so choosing an older version of a mod still works.
+    /// </summary>
+    private bool KeepInstalledSharedDll(InstallPlan plan, string source, string target, string rel, InstallRecord? previous)
+    {
+        if (!rel.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || !File.Exists(target) || !IsOwnedByOther(rel, previous))
+            return false;
+        // Versions that can't be read or compared: replace, as before.
+        if (CompareDllVersions(target, source) is not (int cmp, var installed, var incoming) || cmp < 0) return false;
+        if (cmp > 0)
+            plan.Warnings.Add($"Kept the newer {Path.GetFileName(target)} ({installed}) already installed instead of this mod's {incoming}; other mods use it too.");
+        return true; // equal: the same version is already there
+    }
+
+    /// <summary>
+    /// Compares two copies of a dll by [MelonInfo] version, else by assembly version (0.0.0.0 counts as unset,
+    /// as many mods never set it). Null when neither pair can be compared.
+    /// </summary>
+    internal static (int Cmp, string Installed, string Incoming)? CompareDllVersions(string installedPath, string incomingPath)
+    {
+        var a = MelonInfoReader.Read(installedPath);
+        var b = MelonInfoReader.Read(incomingPath);
+        if (VersionUtil.Compare(a.Version, b.Version) is int byMelon) return (byMelon, a.Version!, b.Version!);
+        static string? Asm(MelonMetadata m) => m.AssemblyVersion is "0.0.0.0" ? null : m.AssemblyVersion;
+        if (VersionUtil.Compare(Asm(a), Asm(b)) is int byAssembly) return (byAssembly, a.AssemblyVersion!, b.AssemblyVersion!);
+        return null;
+    }
 
     private bool TryDeleteGameFile(string rel)
     {
@@ -568,12 +665,19 @@ public sealed class ModInstaller
 
     public IReadOnlyList<InstallRecord> Records => _registry.Records;
 
-    /// <summary>Finds the install record that owns a given file (e.g. a mod dll).</summary>
-    public InstallRecord? FindOwner(string fullPath)
+    /// <summary>
+    /// Finds the install record that owns a given file (e.g. a mod dll). Null when no install lists it, and
+    /// also when several do: such a file is a helper bundled with several mods (see <see cref="FindOwners"/>),
+    /// and crediting it to one of them would give it that mod's Nexus page, version and update checks.
+    /// </summary>
+    public InstallRecord? FindOwner(string fullPath) => FindOwners(fullPath) is [var only] ? only : null;
+
+    /// <summary>Every install record that lists a given file; more than one means it's bundled with several mods.</summary>
+    public IReadOnlyList<InstallRecord> FindOwners(string fullPath)
     {
         var rel = Path.GetRelativePath(_game.RootPath, ModScanner.IsDisabledName(fullPath)
             ? fullPath[..^GameConstants.DisabledSuffix.Length] : fullPath);
-        return _registry.Records.FirstOrDefault(r => r.Files.Any(f => string.Equals(f, rel, StringComparison.OrdinalIgnoreCase)));
+        return _registry.Records.Where(r => r.Files.Any(f => string.Equals(f, rel, StringComparison.OrdinalIgnoreCase))).ToList();
     }
 }
 
