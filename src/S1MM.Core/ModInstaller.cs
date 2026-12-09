@@ -100,6 +100,7 @@ public sealed class ModInstaller
             }
         }
         if (plan.Files.Count(f => !f.Skipped) == 0) plan.Warnings.Add("Nothing installable was found for this mod in the pack.");
+        AddLinkWarnings(plan);
         return plan;
     }
 
@@ -476,6 +477,31 @@ public sealed class ModInstaller
         return full;
     }
 
+    private IEnumerable<string> WrittenOrRemoved(InstallPlan plan) =>
+        plan.Files.Where(f => !f.Skipped).Select(f => f.TargetRelative).Concat(plan.Removals);
+
+    /// <summary>Warns about game files the install would replace that are links into another mod manager's folder.</summary>
+    private void AddLinkWarnings(InstallPlan plan)
+    {
+        var linkedFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rel in WrittenOrRemoved(plan))
+        {
+            var target = ResolveTarget(rel);
+            if (LinkSafeFile.FindLinkedFolder(_game.RootPath, target) is { } folder)
+            {
+                if (linkedFolders.Add(folder)) plan.Warnings.Add(LinkedFolderMessage(folder));
+            }
+            else if (!plan.Removals.Contains(rel) && LinkSafeFile.LinkTargetOf(target) is { } link)
+                plan.Warnings.Add($"'{rel}' is a link to {link} (probably deployed by another mod manager such as Vortex). " +
+                                  "It will be replaced with a real file; the file it points to is left unchanged.");
+        }
+    }
+
+    private string LinkedFolderMessage(string folder) =>
+        $"Can't install: the folder '{Path.GetRelativePath(_game.RootPath, folder)}' is a link to {LinkSafeFile.FolderLinkTargetOf(folder)} " +
+        "(probably deployed by another mod manager such as Vortex), so writing into it would change that manager's files. " +
+        "Undeploy (purge) the mods in that manager first.";
+
     /// <summary>Copies planned files into the game and records them for uninstall.</summary>
     public InstallRecord Execute(InstallPlan plan, string? name = null, int? nexusModId = null, int? nexusFileId = null, string? sourceArchive = null)
     {
@@ -494,6 +520,11 @@ public sealed class ModInstaller
             (nexusModId != null && r.NexusModId == nexusModId) ||
             (string.Equals(r.Name, record.Name, StringComparison.OrdinalIgnoreCase) &&
              (nexusModId == null || r.NexusModId == null || r.NexusModId == nexusModId)));
+
+        // Refuse before touching anything: a file in a linked folder would really be written into the link's target.
+        foreach (var rel in WrittenOrRemoved(plan))
+            if (LinkSafeFile.FindLinkedFolder(_game.RootPath, ResolveTarget(rel)) is { } folder)
+                throw new IOException(LinkedFolderMessage(folder));
 
         foreach (var rem in plan.Removals)
         {
@@ -641,6 +672,8 @@ public sealed class ModInstaller
         var rootFull = Path.GetFullPath(_game.RootPath).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
         var full = Path.GetFullPath(Path.Combine(_game.RootPath, rel));
         if (!full.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) return false;
+        // Deleting inside a linked folder would delete another mod manager's staged file.
+        if (LinkSafeFile.FindLinkedFolder(_game.RootPath, full) != null) return false;
         bool deleted = false;
         foreach (var candidate in new[] { full, full + GameConstants.DisabledSuffix })
         {

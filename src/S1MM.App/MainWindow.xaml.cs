@@ -816,7 +816,7 @@ public partial class MainWindow : Window
             return false;
         try
         {
-            ConfigService.Save(_currentConfig.FilePath, text);
+            if (ConfigService.Save(_currentConfig.FilePath, text, _game?.RootPath) is { } replaced) Log.Info(replaced);
             SetConfigDirty(false);
             SetStatus($"Saved {_currentConfig.RelativePath} (previous version kept as .bak).");
             if (IsGameRunning()) SetStatus($"Saved {_currentConfig.RelativePath}. Restart the game for mods to pick up the change.");
@@ -851,7 +851,7 @@ public partial class MainWindow : Window
         if (_currentConfig == null) return;
         if (!File.Exists(_currentConfig.FilePath + ".bak")) { SetStatus("No backup exists for this file yet (one is made each time you save)."); return; }
         if (MessageBox.Show(this, "Replace the file with the backup from the last save?", Title, MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        try { ConfigService.RestoreBackup(_currentConfig.FilePath); }
+        try { ConfigService.RestoreBackup(_currentConfig.FilePath, _game?.RootPath); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             MessageBox.Show(this, ex.Message, Title, MessageBoxButton.OK, MessageBoxImage.Warning);
