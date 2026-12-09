@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using SharpCompress.Archives;
 
 namespace S1MM.Core;
@@ -142,14 +143,48 @@ public sealed class ModInstaller
         return target;
     }
 
+    /// <summary>
+    /// "Split Wallets 3318 1.1.2 2026-12-07T10-28Z 60MtMinZh": what Nexus and Vortex name a download now. That is the
+    /// file's name, the mod id, the file version, the upload time (colons turned into dashes) and a random id.
+    /// The id may be missing and underscores may stand in for the spaces. Only a name with the time stamp matches.
+    /// </summary>
+    private static readonly Regex NexusDownloadName = new(
+        @"^(?<name>.+?)[ _]\d+[ _](?<version>[^\s_]+)[ _]\d{4}-\d{2}-\d{2}T\d{2}[-_]\d{2}(?:[-_]\d{2})?Z(?:[ _][A-Za-z0-9]+)?$",
+        RegexOptions.CultureInvariant);
+
+    /// <summary>A version that ends a name: "1.2.0", "v1.2" or "1.0.2.6b". A bare number ("Northtown Island 2") is not one.</summary>
+    private static readonly Regex TrailingVersion = new(
+        @"[ _]+(?:v\d+(?:\.\d+)*|\d+(?:\.\d+)+)[a-z]?$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
     internal static string CleanArchiveName(string name)
     {
-        // Nexus archives look like "Cool Mod-123-1-2-0-1712345678"
+        // Nexus and Vortex downloads look like "Cool Mod 123 1.2.0 2026-12-07T10-28Z KXeTeCe6i"
+        var download = NexusDownloadName.Match(name);
+        if (download.Success)
+        {
+            var modName = WithoutRepeatedVersion(download.Groups["name"].Value.Trim(), download.Groups["version"].Value);
+            if (modName.Length > 0) return modName;
+        }
+
+        // Older Nexus archives look like "Cool Mod-123-1-2-0-1712345678"
         var parts = name.Split('-');
         int cut = parts.Length;
         while (cut > 1 && parts[cut - 1].Trim().All(char.IsDigit)) cut--;
         var cleaned = string.Join("-", parts.Take(cut)).Trim();
         return cleaned.Length > 0 ? cleaned : name;
+    }
+
+    /// <summary>"S1API Forked 3.2.0" for the 3.2.0 file: the file's version isn't part of the mod's name.</summary>
+    private static string WithoutRepeatedVersion(string name, string version)
+    {
+        var tail = TrailingVersion.Match(name);
+        if (!tail.Success) return name;
+        // IsNewer is false both ways only for the same version ("1.0.0" is "1"); any other version stays in the name.
+        var shown = tail.Value.Trim(' ', '_');
+        if (VersionUtil.IsNewer(shown, version) || VersionUtil.IsNewer(version, shown)) return name;
+        var rest = name[..tail.Index].TrimEnd(' ', '_', '-');
+        return rest.Length > 0 ? rest : name;
     }
 
     internal static bool IsDocFile(string path)
